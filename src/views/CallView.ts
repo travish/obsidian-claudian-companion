@@ -1,0 +1,371 @@
+import { ItemView, MarkdownRenderer, WorkspaceLeaf, setIcon } from "obsidian";
+import type ClaudianCompanionPlugin from "../main";
+import { Agent, MAIN_AGENT, STATE_LABEL, SessionEvent, SessionView, ToolCall } from "../data/types";
+import { pendingTools } from "../data/state";
+import { isAgentTool } from "../data/transcript";
+import { duration, hue, relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
+import { CALL_VIEW, renderIndicators, stateBadge } from "./shared";
+
+const SPEAKING_MS = 8_000;
+const HIDE_FINISHED_MS = 2 * 60_000;
+const TICKER_LINES = 14;
+const SCREEN_MAX_LINES = 400;
+
+interface CallState {
+	sessionId?: string;
+}
+
+export class CallView extends ItemView {
+	/** Pinned session; undefined = follow newest active (if the setting allows). */
+	private pinned: string | undefined;
+	private focusAgent: string | undefined;
+	private showFinished = false;
+	private screenKey = "";
+	private tickerKey = "";
+	/** Feed lines the user expanded. Events live as long as the parsed session, so identity is stable. */
+	private expanded = new WeakSet<SessionEvent>();
+	private els!: { header: HTMLElement; stage: HTMLElement; screen: HTMLElement; ticker: HTMLElement };
+
+	constructor(leaf: WorkspaceLeaf, private plugin: ClaudianCompanionPlugin) {
+		super(leaf);
+	}
+
+	getViewType() {
+		return CALL_VIEW;
+	}
+	getDisplayText() {
+		return "Agent call";
+	}
+	getIcon() {
+		return "users";
+	}
+
+	getState(): Record<string, unknown> {
+		return { sessionId: this.pinned };
+	}
+
+	async setState(state: CallState, result: Parameters<ItemView["setState"]>[1]) {
+		this.pinned = state?.sessionId;
+		this.focusAgent = undefined;
+		this.screenKey = "";
+		if (this.els) this.render();
+		await super.setState(state, result);
+	}
+
+	/** Pin a session (from the board). */
+	showSession(sessionId: string | undefined) {
+		this.pinned = sessionId;
+		this.focusAgent = undefined;
+		this.screenKey = "";
+		this.render();
+	}
+
+	async onOpen() {
+		const root = this.contentEl;
+		root.empty();
+		root.addClass("cc-call");
+		this.els = {
+			header: root.createDiv({ cls: "cc-call-header" }),
+			stage: root.createDiv({ cls: "cc-stage" }),
+			screen: root.createDiv({ cls: "cc-screen" }),
+			ticker: root.createDiv({ cls: "cc-ticker" }),
+		};
+		this.registerEvent(this.plugin.store.on("changed", () => this.render()));
+		this.render();
+	}
+
+	private current(): SessionView | undefined {
+		const store = this.plugin.store;
+		if (this.pinned) return store.get(this.pinned);
+		return this.plugin.settings.followNewest ? store.newestActive() : store.sessions()[0];
+	}
+
+	render() {
+		if (!this.els) return;
+		const v = this.current();
+		const now = Date.now();
+		this.renderHeader(v, now);
+		const { stage, screen, ticker } = this.els;
+		stage.empty();
+		if (!v) {
+			stage.createDiv({ cls: "cc-empty", text: "Nobody's on the call yet. Start a Claudian chat or a Claude Code session in this vault." });
+			screen.empty();
+			ticker.empty();
+			this.screenKey = "";
+			this.tickerKey = "";
+			return;
+		}
+		this.renderStage(v, now);
+		this.renderScreen(v, now);
+		this.renderTicker(v);
+	}
+
+	private renderHeader(v: SessionView | undefined, now: number) {
+		const h = this.els.header;
+		h.empty();
+		const row = h.createDiv({ cls: "cc-call-row" });
+		const select = row.createEl("select", { cls: "dropdown cc-session-select" });
+		select.createEl("option", { value: "", text: this.plugin.settings.followNewest ? "Follow newest session" : "Most urgent session" });
+		for (const s of this.plugin.store.sessions()) {
+			const opt = select.createEl("option", {
+				value: s.model.id,
+				text: `${STATE_LABEL[s.state]} · ${sessionTitle(s).slice(0, 60)}`,
+			});
+			if (s.model.id === this.pinned) opt.selected = true;
+		}
+		select.onchange = () => this.showSession(select.value || undefined);
+
+		const fin = row.createEl("button", { cls: "clickable-icon", attr: { "aria-label": this.showFinished ? "Hide finished sub-agents" : "Show finished sub-agents" } });
+		setIcon(fin, this.showFinished ? "eye" : "eye-off");
+		fin.onclick = () => {
+			this.showFinished = !this.showFinished;
+			this.render();
+		};
+		if (!v) return;
+		const info = h.createDiv({ cls: "cc-call-info" });
+		stateBadge(info, v.state, STATE_LABEL[v.state]);
+		info.createSpan({ cls: "cc-call-title", text: sessionTitle(v) });
+		const meta = h.createDiv({ cls: "cc-card-meta" });
+		meta.createSpan({ text: `⚡ ${tokens(sumTokens(v))}` });
+		if (v.model.costUSD) meta.createSpan({ text: `$${v.model.costUSD.toFixed(2)}` });
+		if (v.model.model) meta.createSpan({ cls: "cc-muted", text: v.model.model.replace(/^claude-/, "") });
+		meta.createSpan({ cls: "cc-muted", text: relTime(v.model.lastActivity, now) });
+		renderIndicators(meta, v.indicators, now);
+	}
+
+	private renderStage(v: SessionView, now: number) {
+		const agents = [...v.model.agents.values()];
+		const visible = (a: Agent) => a.isMain || this.showFinished || !a.finished || now - a.lastActivity < HIDE_FINISHED_MS;
+		const children = new Map<string, Agent[]>();
+		for (const a of agents) {
+			if (a.isMain || !visible(a)) continue;
+			const p = a.parentId && v.model.agents.has(a.parentId) ? a.parentId : MAIN_AGENT;
+			if (!children.has(p)) children.set(p, []);
+			children.get(p)!.push(a);
+		}
+		for (const list of children.values()) list.sort((a, b) => a.firstActivity - b.firstActivity);
+
+		const live = v.state !== "done" && v.state !== "idle";
+		const speaker = live
+			? agents.filter((a) => now - a.lastActivity < SPEAKING_MS).sort((a, b) => b.lastActivity - a.lastActivity)[0]
+			: undefined;
+		const pending = pendingTools(v.model);
+
+		const walk = (a: Agent, depth: number, parent: HTMLElement) => {
+			this.tile(parent, v, a, depth, a === speaker, pending.find((c) => c.agentId === a.id && !isAgentTool(c.name)), now);
+			for (const c of children.get(a.id) ?? []) walk(c, depth + 1, parent);
+		};
+		walk(v.model.agents.get(MAIN_AGENT)!, 0, this.els.stage);
+		const hidden = agents.filter((a) => !visible(a)).length;
+		if (hidden) this.els.stage.createDiv({ cls: "cc-muted cc-hidden-note", text: `${hidden} finished sub-agent${hidden > 1 ? "s" : ""} hidden` });
+	}
+
+	private tile(parent: HTMLElement, v: SessionView, a: Agent, depth: number, speaking: boolean, running: ToolCall | undefined, now: number) {
+		const idle = a.finished || now - a.lastActivity > SPEAKING_MS * 4 || v.state === "done";
+		const tile = parent.createDiv({
+			cls: ["cc-tile", speaking ? "is-speaking" : "", idle ? "is-idle" : "", this.focusAgent === a.id ? "is-focused" : ""].filter(Boolean),
+		});
+		tile.style.setProperty("--cc-depth", String(depth));
+		tile.style.setProperty("--cc-hue", String(hue(a.isMain ? v.model.id : a.id)));
+		tile.onclick = () => {
+			this.focusAgent = this.focusAgent === a.id ? undefined : a.id;
+			this.screenKey = "";
+			this.render();
+		};
+		avatar(tile.createDiv({ cls: "cc-avatar" }), a.isMain);
+		const body = tile.createDiv({ cls: "cc-tile-body" });
+		const name = body.createDiv({ cls: "cc-tile-name" });
+		name.createSpan({ text: a.isMain ? this.plugin.settings.leadName || "Lead" : a.name });
+		if (a.type) name.createSpan({ cls: "cc-muted cc-tile-type", text: a.type });
+		const status = body.createDiv({ cls: "cc-tile-status" });
+		if (running) {
+			status.setText(`${toolSummary(running.name, running.input)} · ${duration(now - running.start)}`);
+			status.addClass("is-running");
+		} else if (a.finished) status.setText("done");
+		else if (speaking) status.setText("talking…");
+		else status.setText(relTime(a.lastActivity, now));
+		const stats = body.createDiv({ cls: "cc-tile-stats cc-muted" });
+		stats.createSpan({ text: `⚡ ${tokens(a.outputTokens)}` });
+		if (a.contextTokens) stats.createSpan({ text: `ctx ${tokens(a.contextTokens)}` });
+		if (a.model && !a.isMain) stats.createSpan({ text: a.model.replace(/^claude-/, "") });
+	}
+
+	private renderScreen(v: SessionView, now: number) {
+		const screen = this.els.screen;
+		let call: ToolCall | undefined;
+		const forAgent = this.focusAgent;
+		const pending = pendingTools(v.model).filter((c) => !isAgentTool(c.name) && (!forAgent || c.agentId === forAgent));
+		call = pending[0];
+		if (!call) {
+			for (let i = v.model.events.length - 1; i >= 0; i--) {
+				const ev = v.model.events[i];
+				if (!ev.toolId || (forAgent && ev.agentId !== forAgent)) continue;
+				const c = v.model.tools.get(ev.toolId);
+				if (c && !isAgentTool(c.name)) {
+					call = c;
+					break;
+				}
+			}
+		}
+		const key = call ? `${v.model.id}:${call.id}:${call.end ?? "run"}:${forAgent ?? ""}` : `${v.model.id}:none:${forAgent ?? ""}`;
+		const runningLabel = screen.querySelector(".cc-screen-elapsed");
+		if (key === this.screenKey) {
+			if (runningLabel && call) runningLabel.textContent = duration(now - call.start);
+			return;
+		}
+		this.screenKey = key;
+		screen.empty();
+		if (!call) {
+			screen.createDiv({ cls: "cc-muted cc-screen-empty", text: "Shared screen: nothing yet." });
+			return;
+		}
+		const bar = screen.createDiv({ cls: "cc-screen-bar" });
+		const who = v.model.agents.get(call.agentId);
+		bar.createSpan({ cls: "cc-screen-tool", text: call.name });
+		bar.createSpan({ cls: "cc-muted", text: who?.isMain ? this.plugin.settings.leadName || "Lead" : who?.name ?? "" });
+		if (call.end === undefined) bar.createSpan({ cls: "cc-screen-elapsed is-running", text: duration(now - call.start) });
+		else bar.createSpan({ cls: "cc-muted", text: `${duration(call.end - call.start)}${call.isError ? " · failed" : ""}` });
+		renderToolBody(screen.createDiv({ cls: "cc-screen-body" + (call.isError ? " is-error" : "") }), call, (p) => this.fileLink(p));
+	}
+
+	private renderTicker(v: SessionView, force = false) {
+		const ticker = this.els.ticker;
+		const evs = v.model.events.filter((e) => e.kind !== "tool" && e.text).slice(-TICKER_LINES);
+		const last = evs[evs.length - 1];
+		// Only rebuild when lines change, so expanded text and scroll position survive polling.
+		const { feedPreviewChars, feedPreviewLines } = this.plugin.settings;
+		const key = `${v.model.id}:${evs.length}:${last?.ts}:${last?.text?.length}:${feedPreviewChars}:${feedPreviewLines}`;
+		if (!force && key === this.tickerKey) return;
+		this.tickerKey = key;
+		const atBottom = ticker.scrollHeight - ticker.scrollTop - ticker.clientHeight < 40;
+		const scrollTop = ticker.scrollTop;
+		ticker.empty();
+		const { feedPreviewChars: maxChars, feedPreviewLines: maxLines } = this.plugin.settings;
+		for (const e of evs) {
+			const text = e.text ?? "";
+			const open = this.expanded.has(e);
+			const flat = text.replace(/\s+/g, " ").trim();
+			const clipped = maxChars > 0 && flat.length > maxChars;
+			const row = ticker.createDiv({ cls: `cc-line cc-line-${e.kind}${open ? " is-expanded" : ""}` });
+			const a = v.model.agents.get(e.agentId);
+			const who = e.kind === "prompt" ? (e.agentId === MAIN_AGENT ? "You" : "Brief") : a?.isMain ? this.plugin.settings.leadName || "Lead" : a?.name ?? "Agent";
+			row.createSpan({ cls: "cc-line-who", text: who });
+			const body = row.createDiv({ cls: "cc-line-text" });
+			if (open) {
+				void MarkdownRenderer.render(this.app, text, body, "", this);
+			} else {
+				body.setText(clipped ? flat.slice(0, maxChars) + "…" : flat);
+				if (maxLines > 0) {
+					body.addClass("is-clamped");
+					body.style.setProperty("--cc-clamp", String(maxLines));
+				}
+			}
+			row.setAttr("aria-label", open ? "Click to collapse" : "Click to show the whole message");
+			row.onclick = (ev) => {
+				// Let links and selections inside an expanded message work.
+				if ((ev.target as HTMLElement).closest("a") || window.getSelection()?.toString()) return;
+				if (open) this.expanded.delete(e);
+				else this.expanded.add(e);
+				this.renderTicker(v, true);
+			};
+		}
+		if (force || !atBottom) ticker.scrollTop = scrollTop;
+		else ticker.scrollTop = ticker.scrollHeight;
+	}
+
+	/** Make an absolute path inside the vault into a clickable link. */
+	private fileLink(path: string): HTMLElement {
+		const base = this.plugin.vaultPath.replace(/\\/g, "/").replace(/\/$/, "");
+		const norm = path.replace(/\\/g, "/");
+		const el = createSpan({ cls: "cc-path", text: path });
+		if (base && norm.toLowerCase().startsWith(base.toLowerCase() + "/")) {
+			const rel = norm.slice(base.length + 1);
+			el.addClass("cc-link");
+			el.onclick = (ev) => {
+				ev.stopPropagation();
+				void this.app.workspace.openLinkText(rel, "", ev.ctrlKey || ev.metaKey);
+			};
+		}
+		return el;
+	}
+}
+
+function str(v: unknown): string {
+	return typeof v === "string" ? v : v === undefined ? "" : JSON.stringify(v, null, 2);
+}
+
+function clipLines(s: string, n = SCREEN_MAX_LINES): string {
+	const lines = s.split("\n");
+	return lines.length > n ? lines.slice(0, n).join("\n") + `\n… ${lines.length - n} more lines` : s;
+}
+
+function diffBlock(parent: HTMLElement, oldText: string, newText: string) {
+	const pre = parent.createEl("pre", { cls: "cc-diff" });
+	for (const l of clipLines(oldText, SCREEN_MAX_LINES / 2).split("\n")) pre.createDiv({ cls: "cc-del", text: "- " + l });
+	for (const l of clipLines(newText, SCREEN_MAX_LINES / 2).split("\n")) pre.createDiv({ cls: "cc-add", text: "+ " + l });
+}
+
+export function renderToolBody(el: HTMLElement, call: ToolCall, link: (path: string) => HTMLElement) {
+	const i = call.input;
+	const path = str(i.file_path || i.notebook_path || i.path);
+	if (path) el.createDiv({ cls: "cc-screen-path" }).appendChild(link(path));
+	switch (call.name) {
+		case "Bash":
+		case "PowerShell": {
+			const term = el.createEl("pre", { cls: "cc-terminal" });
+			if (i.description) term.createDiv({ cls: "cc-muted", text: `# ${str(i.description)}` });
+			term.createDiv({ cls: "cc-cmd", text: (call.name === "PowerShell" ? "PS> " : "$ ") + str(i.command) });
+			if (call.result !== undefined) term.createDiv({ text: clipLines(call.result) });
+			else term.createDiv({ cls: "cc-cursor", text: "▌" });
+			return;
+		}
+		case "Edit":
+			diffBlock(el, str(i.old_string), str(i.new_string));
+			break;
+		case "MultiEdit":
+			for (const e of (Array.isArray(i.edits) ? i.edits : []) as Record<string, unknown>[]) diffBlock(el, str(e.old_string), str(e.new_string));
+			break;
+		case "Write": {
+			const pre = el.createEl("pre", { cls: "cc-diff" });
+			for (const l of clipLines(str(i.content)).split("\n")) pre.createDiv({ cls: "cc-add", text: "+ " + l });
+			break;
+		}
+		case "Read":
+			if (call.result) el.createEl("pre", { cls: "cc-code", text: clipLines(call.result, 60) });
+			return;
+		case "TodoWrite": {
+			const list = el.createEl("ul", { cls: "cc-todos" });
+			for (const t of (Array.isArray(i.todos) ? i.todos : []) as Record<string, unknown>[]) {
+				const status = str(t.status);
+				list.createEl("li", {
+					cls: `cc-todo-${status}`,
+					text: `${status === "completed" ? "☑" : status === "in_progress" ? "▶" : "☐"} ${str(t.content || t.subject)}`,
+				});
+			}
+			return;
+		}
+		case "Grep":
+		case "Glob":
+			el.createDiv({ cls: "cc-cmd", text: `${call.name} ${str(i.pattern)}` });
+			break;
+		default: {
+			const rest = { ...i };
+			delete rest.file_path;
+			delete rest.path;
+			if (Object.keys(rest).length) el.createEl("pre", { cls: "cc-code", text: clipLines(JSON.stringify(rest, null, 2), 80) });
+		}
+	}
+	if (call.result) el.createEl("pre", { cls: "cc-result", text: clipLines(call.result, 80) });
+	else if (call.end === undefined) el.createDiv({ cls: "cc-muted", text: "running…" });
+}
+
+/** Original avatar: a rounded "screen-face" with eyes and a mouth that moves when the agent talks. */
+function avatar(el: HTMLElement, lead: boolean) {
+	const svg = el.createSvg("svg", { attr: { viewBox: "0 0 40 40", width: "40", height: "40", "aria-hidden": "true" } });
+	svg.createSvg("rect", { cls: "cc-av-head", attr: { x: 4, y: 6, width: 32, height: 28, rx: 9 } });
+	if (lead) svg.createSvg("path", { cls: "cc-av-crown", attr: { d: "M13 6 L16 1 L20 5 L24 1 L27 6 Z" } });
+	else svg.createSvg("line", { cls: "cc-av-antenna", attr: { x1: 20, y1: 6, x2: 20, y2: 1 } });
+	svg.createSvg("circle", { cls: "cc-av-eye", attr: { cx: 14, cy: 18, r: 2.6 } });
+	svg.createSvg("circle", { cls: "cc-av-eye", attr: { cx: 26, cy: 18, r: 2.6 } });
+	svg.createSvg("rect", { cls: "cc-av-mouth", attr: { x: 14, y: 25, width: 12, height: 3, rx: 1.5 } });
+}

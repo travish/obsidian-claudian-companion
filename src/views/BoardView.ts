@@ -1,0 +1,121 @@
+import { ItemView, WorkspaceLeaf } from "obsidian";
+import type ClaudianCompanionPlugin from "../main";
+import { STATE_LABEL, STATE_ORDER, SessionState, SessionView } from "../data/types";
+import { relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
+import { BOARD_VIEW, CLAUDIAN_VIEW, renderIndicators, stateBadge } from "./shared";
+
+export class BoardView extends ItemView {
+	private collapsed = new Set<SessionState>(["done"]);
+
+	constructor(leaf: WorkspaceLeaf, private plugin: ClaudianCompanionPlugin) {
+		super(leaf);
+	}
+
+	getViewType() {
+		return BOARD_VIEW;
+	}
+	getDisplayText() {
+		return "Claude sessions";
+	}
+	getIcon() {
+		return "layout-list";
+	}
+
+	async onOpen() {
+		this.registerEvent(this.plugin.store.on("changed", () => this.render()));
+		this.render();
+	}
+
+	render() {
+		const root = this.contentEl;
+		root.empty();
+		root.addClass("cc-board");
+		const now = Date.now();
+		const store = this.plugin.store;
+		const views = store.sessions();
+
+		const header = root.createDiv({ cls: "cc-board-header" });
+		header.createEl("h4", { text: "Claude sessions" });
+		const actions = header.createDiv({ cls: "cc-actions" });
+		const callBtn = actions.createEl("button", { text: "Live call" });
+		callBtn.onclick = () => void this.plugin.openCall();
+		if (this.app.workspace.getLeavesOfType(CLAUDIAN_VIEW).length > 0 || this.claudianInstalled()) {
+			const b = actions.createEl("button", { text: "Open Claudian" });
+			b.onclick = () => void this.revealClaudian();
+		}
+
+		if (store.lastError) root.createDiv({ cls: "cc-error", text: `Could not read sessions: ${store.lastError}` });
+		if (views.length === 0) {
+			root.createDiv({
+				cls: "cc-empty",
+				text: `No Claude sessions in the last ${this.plugin.settings.lookbackHours}h for ${
+					this.plugin.settings.allProjects ? "any project" : "this vault"
+				}. Start a chat in Claudian or run claude in the vault folder.`,
+			});
+			return;
+		}
+
+		for (const state of STATE_ORDER) {
+			const group = views.filter((v) => v.state === state);
+			if (!group.length) continue;
+			const sec = root.createDiv({ cls: `cc-group cc-group-${state}` });
+			const head = sec.createDiv({ cls: "cc-group-head" });
+			const isCollapsed = this.collapsed.has(state);
+			head.createSpan({ cls: "cc-caret", text: isCollapsed ? "▸" : "▾" });
+			stateBadge(head, state, STATE_LABEL[state]);
+			head.createSpan({ cls: "cc-count", text: String(group.length) });
+			head.onclick = () => {
+				if (isCollapsed) this.collapsed.delete(state);
+				else this.collapsed.add(state);
+				this.render();
+			};
+			if (isCollapsed) continue;
+			for (const v of group) this.card(sec, v, now);
+		}
+	}
+
+	private card(parent: HTMLElement, v: SessionView, now: number) {
+		const card = parent.createDiv({ cls: `cc-card cc-state-border-${v.state}` });
+		card.onclick = () => void this.plugin.openCall(v.model.id);
+		const top = card.createDiv({ cls: "cc-card-top" });
+		top.createSpan({ cls: "cc-card-title", text: sessionTitle(v) });
+		top.createSpan({ cls: "cc-card-time", text: relTime(v.model.lastActivity, now) });
+
+		const meta = card.createDiv({ cls: "cc-card-meta" });
+		const subs = [...v.model.agents.values()].filter((a) => !a.isMain);
+		const activeSubs = subs.filter((a) => !a.finished).length;
+		meta.createSpan({ text: `⚡ ${tokens(sumTokens(v))}`, attr: { "aria-label": "Output tokens" } });
+		if (subs.length) meta.createSpan({ text: `👥 ${activeSubs}/${subs.length}`, attr: { "aria-label": "Active / total sub-agents" } });
+		if (v.model.entrypoint) meta.createSpan({ cls: "cc-muted", text: v.model.entrypoint });
+		if (this.plugin.settings.allProjects && v.model.cwd) meta.createSpan({ cls: "cc-muted", text: v.model.cwd });
+		renderIndicators(meta, v.indicators, now);
+
+		if (v.currentTool && v.state !== "done") {
+			const t = v.currentTool;
+			card.createDiv({
+				cls: "cc-card-tool" + (t.end === undefined ? " is-running" : ""),
+				text: toolSummary(t.name, t.input),
+			});
+		} else if (v.model.lastSay && (v.state === "waiting" || v.state === "needs-you")) {
+			card.createDiv({ cls: "cc-card-say", text: v.model.lastSay.split("\n")[0].slice(0, 160) });
+		}
+	}
+
+	private claudianInstalled(): boolean {
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		return !!(this.app as any).plugins?.enabledPlugins?.has?.("realclaudian");
+	}
+
+	private async revealClaudian() {
+		const leaf = this.app.workspace.getLeavesOfType(CLAUDIAN_VIEW)[0];
+		if (leaf) {
+			await this.app.workspace.revealLeaf(leaf);
+			return;
+		}
+		// No Claudian leaf yet: run its toggle command, which opens one.
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		const cmds = (this.app as any).commands;
+		const id = "realclaudian:open-view"; // "Toggle chat view": opens it when no leaf exists
+		if (cmds?.commands?.[id]) cmds.executeCommandById(id);
+	}
+}

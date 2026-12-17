@@ -1,0 +1,120 @@
+# 03-sync-release.yml
+# ----------------------------------------------------------------------------------------------------------------------
+name: sync-release
+
+permissions:
+  contents: write
+  pull-requests: write
+
+on:
+  # Trigger when a Pull Request targeting 'main' is closed.
+  # We specifically listen for the 'closed' type to check if the PR was merged.
+  pull_request:
+    types: [closed]
+    branches:
+      - main
+  workflow_dispatch: {}
+
+jobs:
+  # --------------------------------------------------------------------------------------------------------------------
+  # Job: sync-release
+  # Trigger: A Pull Request to 'main' is merged.
+  # Purpose: Backfills changes from 'main' (specifically the changelog
+  #          updates and version bumps created by the release process)
+  #          into the 'develop' branch. This ensures future development
+  #          builds upon the latest release artifacts and version numbers.
+  #          After syncing, 'preview' is fast-forwarded to 'main' so that
+  #          future feature PRs into 'preview' are not flagged for carrying
+  #          stale version/changelog changes.
+  # --------------------------------------------------------------------------------------------------------------------
+  sync-release:
+    # Only execute if the Pull Request was actually merged (not just closed/discarded).
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Use the PAT for consistent auth across gh + git operations.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          fetch-depth: 0
+
+      # ----------------------------------------------------------------------------------------------------------------
+      # Step: Create Sync PR (Main -> Dev)
+      # Purpose: Automates the "back-merge" strategy.
+      #   1. Uses the GitHub CLI (gh) to create a PR from 'main' to 'develop'.
+      #   2. If a PR already exists or there are no differences, the command
+      #      might fail, so '|| true' is used to suppress errors and continue.
+      # ----------------------------------------------------------------------------------------------------------------
+      - name: Create Sync PR (Main -> Dev)
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          # Attempt to create a Pull Request merging 'main' into 'develop'.
+          # If a PR already exists for these branches, the command will fail,
+          # so we append '|| true' to prevent the workflow from failing.
+          gh pr create \
+            --base develop \
+            --head main \
+            --title "chore: sync branch ${{ github.ref_name }} to develop" \
+            --body "🤖 **Automated Sync** A new release was deployed to 'main'. \
+            This PR backfills the version bump and changelog to 'develop'. \
+            If there are conflicts, please resolve them manually." \
+            || echo "PR likely already exists or no changes detected. Skipping."
+
+      # ----------------------------------------------------------------------------------------------------------------
+      # Step: Fast-Forward Preview to Main
+      # Purpose: Eliminates false-positive PR review flags on the 'preview' branch.
+      #
+      # Root cause: After a release is merged into 'main', release-please writes a
+      # version bump and CHANGELOG update directly onto 'preview' (via the release PR
+      # head branch). Meanwhile, 'develop' receives those same changes through the
+      # sync PR created above. If 'preview' is NOT advanced to match, any feature PR
+      # opened from 'develop' -> 'preview' will appear to modify CHANGELOG.md and
+      # package.json even though the feature itself never touched those files.
+      #
+      # Fix: Immediately after a release lands on 'main', reset 'preview' to the
+      # exact same commit as 'main'. Because the release commits are already present
+      # on both branches at this point (they were merged from the release-please PR),
+      # this is a true fast-forward — no history is rewritten or lost.
+      #
+      # Note: The update below is a normal non-force push and succeeds only when
+      # 'preview' can be fast-forwarded to 'main' (enforced by the ancestry check).
+      # Standard branch protections still apply.
+      # ----------------------------------------------------------------------------------------------------------------
+      - name: Fast-Forward Preview to Main
+        run: |
+          git fetch origin main
+          git fetch origin preview
+
+          MAIN_SHA=$(git rev-parse origin/main)
+          PREVIEW_SHA=$(git rev-parse origin/preview)
+
+          if [ "$MAIN_SHA" = "$PREVIEW_SHA" ]; then
+            echo "'preview' is already at the same commit as 'main' ($MAIN_SHA). Nothing to do."
+            exit 0
+          fi
+
+          # Ancestry check: verify 'preview' is a strict ancestor of 'main' before
+          # touching anything. This guarantees the operation is a true fast-forward
+          # (no commits already on 'preview' can be dropped).
+          #
+          # git merge-base --is-ancestor <A> <B> exits 0 when A is an ancestor of B,
+          # and exits 1 when it is not (diverged, or preview is ahead of main).
+          if ! git merge-base --is-ancestor origin/preview origin/main; then
+            echo "⚠️  Skipping fast-forward: 'preview' ($PREVIEW_SHA) is not a strict" \
+                 "ancestor of 'main' ($MAIN_SHA)."
+            echo "    'preview' may contain commits not yet in 'main' (ahead or diverged)."
+            echo "    Resolve the divergence manually before re-running this workflow."
+            exit 1
+          fi
+
+          echo "Fast-forwarding 'preview' from $PREVIEW_SHA → $MAIN_SHA"
+
+          # Push the exact main commit validated above onto the preview ref as a
+          # regular push. Because of the ancestry check above, this can only
+          # succeed as a true fast-forward and will fail if the branch moved
+          # concurrently.
+          git push origin "$MAIN_SHA:refs/heads/preview"
+
+          echo "✅ 'preview' successfully fast-forwarded to $MAIN_SHA."
+

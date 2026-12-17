@@ -1,0 +1,61 @@
+import { SessionView } from "../data/types";
+
+export function relTime(ts: number, now = Date.now()): string {
+	const s = Math.max(0, Math.round((now - ts) / 1000));
+	if (s < 5) return "just now";
+	if (s < 60) return `${s}s ago`;
+	const m = Math.round(s / 60);
+	if (m < 60) return `${m}m ago`;
+	const h = Math.round(m / 60);
+	if (h < 24) return `${h}h ago`;
+	return `${Math.round(h / 24)}d ago`;
+}
+
+export function duration(ms: number): string {
+	const s = Math.round(ms / 1000);
+	if (s < 60) return `${s}s`;
+	const m = Math.floor(s / 60);
+	return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+export function tokens(n: number): string {
+	if (n < 1000) return String(n);
+	if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
+	return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
+export function sessionTitle(v: SessionView): string {
+	return v.model.title || v.model.firstPrompt?.split("\n")[0] || v.model.id.slice(0, 8);
+}
+
+/** Deterministic hue for an id, for avatar colours. */
+export function hue(id: string): number {
+	let h = 2166136261;
+	for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619);
+	return Math.abs(h) % 360;
+}
+
+/** One-line summary of a tool call, e.g. "Bash: npm test". */
+export function toolSummary(name: string, input: Record<string, unknown>): string {
+	const pick = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "");
+	const arg =
+		pick("description") && (name === "Bash" || name === "PowerShell")
+			? pick("description")
+			: pick("command") ||
+				pick("file_path") ||
+				pick("path") ||
+				pick("pattern") ||
+				pick("url") ||
+				pick("query") ||
+				pick("description") ||
+				pick("prompt") ||
+				pick("skill");
+	const short = arg.split("\n")[0];
+	return short ? `${name}: ${short.length > 80 ? short.slice(0, 80) + "…" : short}` : name;
+}
+
+export function sumTokens(v: SessionView): number {
+	let n = 0;
+	for (const a of v.model.agents.values()) n += a.outputTokens;
+	return n;
+}

@@ -1,0 +1,10 @@
+{
+  "id": "claudian-companion",
+  "name": "Claudian Companion",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Watch your Claude Code and Claudian sessions live: a sessions board, status bar counts, and a live call view of agents and sub-agents.",
+  "author": "travish",
+  "authorUrl": "https://github.com/travish",
+  "isDesktopOnly": true
+}

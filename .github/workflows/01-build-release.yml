@@ -1,0 +1,67 @@
+# 01-build-release.yml
+# ----------------------------------------------------------------------------------------------------------------------
+name: build-release
+
+permissions:
+  contents: write
+  pull-requests: write
+
+on:
+  push:
+    branches:
+      - preview
+  workflow_dispatch: {}
+
+jobs:
+  # --------------------------------------------------------------------------------------------------------------------
+  # Job: build-release
+  # Trigger: Pushes to 'preview' that are NOT release commits.
+  # Purpose: Analyzes commits and creates/updates a "Release PR" into
+  #          'preview' containing the changelog and version bump.
+  # --------------------------------------------------------------------------------------------------------------------
+  build-release:
+    # Skip if the commit message indicates this is the automated release commit itself
+    if: "!contains(github.event.head_commit.message, 'chore(main): production release')"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch Tags
+        run: git fetch --tags origin
+
+      # ----------------------------------------------------------------------------------------------------------------
+      # Step: Release Please Action
+      # Purpose:
+      #   1. Analyzes commit messages (Conventional Commits) to determine the next version.
+      #   2. Updates CHANGELOG.md and version files (e.g., package.json).
+      #   3. Creates or updates a Pull Request with these changes.
+      # Configuration:
+      #   - target-branch: preview (The PR is created against the preview branch).
+      #   - skip-github-release: true (Only create the PR, do not tag/release yet).
+      # ----------------------------------------------------------------------------------------------------------------
+      - uses: googleapis/release-please-action@v4
+        id: build-release
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          # Target the 'preview' branch for the Release PR
+          target-branch: preview
+          # Do not create the GitHub Release yet, just the PR
+          skip-github-release: true
+
+      - name: Retarget Release PR to Main
+        # Only run if the previous step actually created/updated a PR
+        if: ${{ steps.build-release.outputs.pr }}
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          # Pass the raw JSON string to an Env Var
+          PR_JSON: ${{ steps.build-release.outputs.pr }}
+        run: |
+          # Use jq to parse the number from the Environment Variable
+          PR_NUMBER=$(echo "$PR_JSON" | jq -r .number)
+          
+          echo "Retargeting Release PR #$PR_NUMBER to 'main'..."
+          
+          # Change the base branch
+          gh pr edit $PR_NUMBER --base main
