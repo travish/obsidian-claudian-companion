@@ -15,7 +15,7 @@ export function encodeProjectDir(cwd: string): string {
 }
 
 /** A folder that doesn't exist (yet) is a genuinely empty listing, not a failure. */
-function isMissing(e: unknown): boolean {
+export function isMissing(e: unknown): boolean {
 	const code = (e as NodeJS.ErrnoException)?.code;
 	return code === "ENOENT" || code === "ENOTDIR";
 }
@@ -56,8 +56,9 @@ export async function listFiles(dir: string, test: (name: string) => boolean): P
 			try {
 				const st = await fsp.stat(join(dir, name));
 				if (st.isFile()) out.push({ path: join(dir, name), mtimeMs: st.mtimeMs, size: st.size });
-			} catch {
-				/* vanished */
+			} catch (e) {
+				// Deleted between readdir and stat: skip it. Anything else fails the scan.
+				if (!isMissing(e)) throw e;
 			}
 		}),
 	);
@@ -72,9 +73,20 @@ export function agentIdFromFile(path: string): string {
 	return basename(path).replace(/\.jsonl$/, "");
 }
 
+/**
+ * Parse a JSON file. Returns undefined if it doesn't exist or is mid-write
+ * (invalid JSON); other read errors are thrown so the scan fails visibly.
+ */
 export async function readJson<T>(path: string): Promise<T | undefined> {
+	let text: string;
 	try {
-		return JSON.parse(await fsp.readFile(path, "utf8")) as T;
+		text = await fsp.readFile(path, "utf8");
+	} catch (e) {
+		if (isMissing(e)) return undefined;
+		throw e;
+	}
+	try {
+		return JSON.parse(text) as T;
 	} catch {
 		return undefined;
 	}

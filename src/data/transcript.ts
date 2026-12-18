@@ -1,4 +1,5 @@
 import { promises as fsp } from "fs";
+import { isMissing } from "./paths";
 import { Agent, DEFAULT_TEXT_LIMITS, MAIN_AGENT, SessionModel, TextLimits, ToolCall } from "./types";
 
 /** Keep memory bounded on long sessions. */
@@ -23,8 +24,11 @@ export class JsonlTail {
 		let st;
 		try {
 			st = await fsp.stat(this.path);
-		} catch {
-			return [];
+		} catch (e) {
+			// A deleted transcript has nothing new; other errors must fail the poll
+			// rather than look like an empty session (see NeedsYouTracker).
+			if (isMissing(e)) return [];
+			throw e;
 		}
 		if (st.size === this.size && st.mtimeMs === this.mtimeMs && this.offset >= 0) return [];
 		let skipFirstLine = false;
