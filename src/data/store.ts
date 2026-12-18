@@ -34,7 +34,7 @@ interface Tracked {
  */
 export class SessionStore extends Events {
 	private tracked = new Map<string, Tracked>();
-	private live = new Map<string, LiveStatus>();
+	private live: Map<string, LiveStatus> = new Map();
 	private timer: number | undefined;
 	private polling = false;
 	private views: SessionView[] = [];
@@ -188,17 +188,22 @@ export class SessionStore extends Events {
 	}
 
 	private async readLive() {
-		this.live.clear();
+		// Build a new map and swap it in only on success, so a failed read keeps the last known statuses.
+		const live = new Map<string, LiveStatus>();
 		const files = await listFiles(join(this.claudeDir, "sessions"), (n) => n.endsWith(".json"));
 		for (const f of files) {
 			const s = await readJson<LiveStatus>(f.path);
 			if (!s?.sessionId) continue;
 			if (s.pid && !pidAlive(s.pid)) continue;
-			this.live.set(s.sessionId, s);
+			live.set(s.sessionId, s);
 		}
+		this.live = live;
 	}
 
 	private recompute() {
+		// Link sub-agents to their spawning calls first: a poll that failed after reading a
+		// completed Agent/Task result has already consumed those records and won't relink them.
+		for (const t of this.tracked.values()) for (const a of t.model.agents.values()) linkSubagent(t.model, a);
 		const now = Date.now();
 		const opts = this.classifyOptions;
 		this.views = [...this.tracked.values()]

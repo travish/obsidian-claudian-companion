@@ -87,6 +87,58 @@ describe("SessionStore after a failed poll", () => {
 	});
 });
 
+describe("SessionStore failed-poll consistency", () => {
+	const opts = () => ({
+		claudeDir: root, vaultPath: "C:\\vault", allProjects: false, pollMs: 1000, idleMinutes: 3, lookbackHours: 24, leadName: "Lead",
+		limits: { messageChars: 2000, resultChars: 6000 },
+	});
+	/** Make readdir fail for paths matching `test`. */
+	const denyReaddir = (test: (p: string) => boolean) => {
+		const real = fsp.readdir.bind(fsp);
+		vi.spyOn(fsp, "readdir").mockImplementation(((p: string, ...a: unknown[]) =>
+			test(String(p)) ? Promise.reject(eacces()) : (real as any)(p, ...a)) as any);
+	};
+
+	it("marks a sub-agent finished when its Agent call completes, even if a later read fails", async () => {
+		const proj = join(root, "projects", "C--vault");
+		const subs = join(proj, "s1", "subagents");
+		mkdirSync(subs, { recursive: true });
+		const main = join(proj, "s1.jsonl");
+		writeFileSync(main, rec({ type: "user", message: { content: "go" } }) +
+			rec({ type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "spawn", name: "Agent", input: {} }], stop_reason: "tool_use" } }));
+		writeFileSync(join(subs, "agent-a.jsonl"), rec({ type: "assistant", message: { id: "m", content: [{ type: "text", text: "hi" }] } }));
+		writeFileSync(join(subs, "agent-a.meta.json"), JSON.stringify({ toolUseId: "spawn" }));
+
+		const store = new SessionStore(opts());
+		await store.poll();
+		expect(store.get("s1")?.model.agents.get("agent-a")?.finished).toBe(false);
+
+		appendFileSync(main, rec({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "spawn", content: "report" }] } }));
+		denyReaddir((p) => p.endsWith("subagents"));
+		await store.poll();
+		expect(store.lastError).toContain("EACCES");
+		expect(store.get("s1")?.model.agents.get("agent-a")?.finished).toBe(true);
+	});
+
+	it("keeps known live statuses when the status folder can't be read", async () => {
+		const proj = join(root, "projects", "C--vault");
+		mkdirSync(proj, { recursive: true });
+		mkdirSync(join(root, "sessions"));
+		writeFileSync(join(proj, "s1.jsonl"), rec({ type: "assistant", message: { id: "m1", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" } }));
+		writeFileSync(join(root, "sessions", `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: "s1", status: "waiting" }));
+
+		const store = new SessionStore(opts());
+		await store.poll();
+		expect(store.get("s1")?.state).toBe("needs-you");
+
+		denyReaddir((p) => p.endsWith("sessions"));
+		await store.poll();
+		expect(store.lastError).toContain("EACCES");
+		expect(store.get("s1")?.state).toBe("needs-you");
+		expect(store.get("s1")?.live?.status).toBe("waiting");
+	});
+});
+
 describe("JsonlTail", () => {
 	it("re-reads after a failed open instead of treating the file as unchanged", async () => {
 		const f = join(root, "t.jsonl");

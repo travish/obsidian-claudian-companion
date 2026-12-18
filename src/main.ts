@@ -39,7 +39,14 @@ export default class ClaudianCompanionPlugin extends Plugin {
 				this.notifier?.onSessionsChanged();
 			}),
 		);
-		this.registerEvent(this.store.on("poll-failed", () => this.notifier?.onPollFailed()));
+		this.registerEvent(
+			this.store.on("poll-failed", () => {
+				// Views are re-derived after a failed poll too, so keep the status bar in step with the board.
+				this.statusBar?.render(this.settings.statusBar);
+				// Not onSessionsChanged(): a failed poll must not count toward alerts.
+				this.notifier?.onPollFailed();
+			}),
+		);
 		this.addSettingTab(new CompanionSettingTab(this.app, this));
 
 		this.app.workspace.onLayoutReady(() => this.store.start());
