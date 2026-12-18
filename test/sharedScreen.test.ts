@@ -287,3 +287,44 @@ describe("review follow-ups", () => {
 		expect(plain.some((e) => e.text.includes("[image]"))).toBe(false);
 	});
 });
+
+describe("review follow-ups, round 2", () => {
+	it("keeps vitest file and jest suite failures when every test passed", () => {
+		const v = testSummary(" Test Files  1 failed | 1 passed (2)\n      Tests  2 passed (2)\n")!;
+		expect(v).toMatchObject({ runner: "vitest", passed: 2, failed: 0, failedFiles: 1 });
+		expect(testSummaryText(v)).toBe("vitest: 1 file failed · 2 passed");
+		const j = testSummary("Test Suites: 1 failed, 2 passed, 3 total\nTests:       5 passed, 5 total\n")!;
+		expect(j).toMatchObject({ runner: "jest", passed: 5, failed: 0, failedFiles: 1 });
+		expect(testSummaryText(j)).toBe("jest: 1 suite failed · 5 passed");
+		expect(testSummary(" Test Files  2 passed (2)\n      Tests  4 passed (4)\n")!.failedFiles).toBeFalsy();
+	});
+
+	it("counts only the latest cargo run, keeping every test binary in it", () => {
+		const run = (failed: number) =>
+			`     Running unittests src/lib.rs (target/debug/deps/x-1a2b)\ntest result: ${failed ? "FAILED" : "ok"}. 3 passed; ${failed} failed; 0 ignored; 0 measured\n` +
+			"     Running tests/api.rs (target/debug/deps/api-3c4d)\ntest result: ok. 2 passed; 0 failed; 1 ignored; 0 measured\n";
+		expect(testSummary(run(1) + run(0))).toMatchObject({ runner: "cargo", passed: 5, failed: 0, skipped: 1 });
+	});
+
+	it("counts only the latest go test result per package", () => {
+		const quiet = "FAIL\texample.com/a\t0.02s\nok  \texample.com/b\t0.01s\nok  \texample.com/a\t0.01s\n";
+		expect(testSummary(quiet)).toMatchObject({ runner: "go test", passed: 2, failed: 0, unit: "packages" });
+		const verbose = (s: string) => `=== RUN   TestA\n--- ${s}: TestA (0.00s)\n${s === "PASS" ? "PASS\nok  " : "FAIL\nFAIL"}\texample.com/a\t0.01s\n`;
+		expect(testSummary(verbose("FAIL") + verbose("PASS"))).toMatchObject({ passed: 1, failed: 0, unit: "tests" });
+	});
+
+	it("counts packages for go test without -v, even when it prints failing tests", () => {
+		const out = "--- FAIL: TestB (0.00s)\n    b_test.go:9: wrong\nFAIL\nFAIL\texample.com/b\t0.01s\nok  \texample.com/a\t0.01s\n";
+		expect(testSummary(out)).toMatchObject({ runner: "go test", passed: 1, failed: 1, unit: "packages" });
+	});
+
+	it("refuses base64 with the wrong length or padding", () => {
+		for (const data of ["A", "A==", "AAAAA", "AA=A"]) {
+			const m = newSession("s", "f", "d");
+			applyRecord(m, use("t1", "Read", { file_path: "x.png" }));
+			applyRecord(m, result("t1", png(data), 1));
+			expect(m.tools.get("t1")!.image, data).toBeUndefined();
+			expect(m.imageToolIds).toEqual([]);
+		}
+	});
+});

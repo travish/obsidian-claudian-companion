@@ -8,6 +8,8 @@ export interface TestSummary {
 	skipped: number;
 	/** What is counted: tests, or packages for `go test` without `-v`. */
 	unit: "tests" | "packages";
+	/** vitest test files or jest suites that failed (e.g. on import), which no test count shows. */
+	failedFiles?: number;
 }
 
 function lastMatch(re: RegExp, text: string): RegExpExecArray | undefined {
@@ -28,12 +30,15 @@ type Parser = (text: string) => TestSummary | undefined;
 const vitest: Parser = (text) => {
 	const m = lastMatch(/^\s*Tests\s+((?:\d+ [a-z]+(?: \| )?)+)\s*\(\d+\)\s*$/gm, text);
 	if (!m) return undefined;
+	// The "Test Files" line comes just before its "Tests" line.
+	const files = lastMatch(/^\s*Test Files\s+((?:\d+ [a-z]+(?: \| )?)+)\s*\(\d+\)\s*$/gm, text.slice(0, m.index));
 	return {
 		runner: "vitest",
 		passed: count(m[1], /(\d+) passed/g),
 		failed: count(m[1], /(\d+) failed/g),
 		skipped: count(m[1], /(\d+) (?:skipped|todo)/g),
 		unit: "tests",
+		failedFiles: (files && count(files[1], /(\d+) failed/g)) || undefined,
 	};
 };
 
@@ -41,12 +46,15 @@ const vitest: Parser = (text) => {
 const jest: Parser = (text) => {
 	const m = lastMatch(/^Tests:\s+(.*\d+ total)\s*$/gm, text);
 	if (!m) return undefined;
+	// "Test Suites: 1 failed, 2 passed, 3 total" comes just before; a suite that fails to load has no tests.
+	const suites = lastMatch(/^Test Suites:\s+(.*\d+ total)\s*$/gm, text.slice(0, m.index));
 	return {
 		runner: "jest",
 		passed: count(m[1], /(\d+) passed/g),
 		failed: count(m[1], /(\d+) failed/g),
 		skipped: count(m[1], /(\d+) (?:skipped|todo|pending)/g),
 		unit: "tests",
+		failedFiles: (suites && count(suites[1], /(\d+) failed/g)) || undefined,
 	};
 };
 
@@ -63,29 +71,63 @@ const pytest: Parser = (text) => {
 	};
 };
 
-// cargo test: one "test result: ok. 10 passed; 0 failed; 1 ignored; …" per test binary.
+// cargo test: one "test result: ok. 10 passed; 0 failed; 1 ignored; …" per test binary, each after a
+// "Running <binary>" (or "Doc-tests <crate>") line. A rerun replaces the same binary's result.
 const cargo: Parser = (text) => {
-	const all = [...text.matchAll(/^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored/gm)];
-	if (!all.length) return undefined;
-	const sum = (i: number) => all.reduce((n, m) => n + Number(m[i]), 0);
-	return { runner: "cargo", passed: sum(1), failed: sum(2), skipped: sum(3), unit: "tests" };
+	const results = new Map<string, number[]>();
+	let label = "";
+	let unnamed = 0;
+	for (const line of text.split("\n")) {
+		const head = /^\s*(?:Running|Doc-tests)\s+(.+?)\s*$/.exec(line);
+		if (head) {
+			label = head[1];
+			continue;
+		}
+		const m = /^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored/.exec(line);
+		if (!m) continue;
+		results.set(label || `#${unnamed++}`, [Number(m[1]), Number(m[2]), Number(m[3])]);
+		label = "";
+	}
+	if (!results.size) return undefined;
+	const sum = (i: number) => [...results.values()].reduce((n, r) => n + r[i], 0);
+	return { runner: "cargo", passed: sum(0), failed: sum(1), skipped: sum(2), unit: "tests" };
 };
 
-// go test: "--- PASS: TestX" lines with -v (top level only), else one "ok"/"FAIL" line per package.
-// A package that fails without a failing test (a build failure) counts by package, so it isn't hidden.
+// go test: one "ok"/"FAIL" line per package; with -v ("=== RUN" lines) also "--- PASS: TestX" per test,
+// printed before its package's line. A rerun replaces the same package's results. Tests are counted
+// only with -v (without it only failing tests are listed); a package that failed with no failing
+// test (e.g. a build failure) makes the summary count packages, so the failure isn't hidden.
 const goTest: Parser = (text) => {
-	const tests = [...text.matchAll(/^--- (PASS|FAIL|SKIP): /gm)];
-	const pkgs = [...text.matchAll(/^(ok|FAIL)[ \t]+\S+[ \t]+(?:[\d.]+s|\(cached\)|\[[^\]]+\])/gm)];
-	const failedPkgs = pkgs.filter((m) => m[1] === "FAIL").length;
-	const n = (s: string) => tests.filter((m) => m[1] === s).length;
-	if (tests.length && !(failedPkgs > 0 && n("FAIL") === 0)) {
+	const pkgs = new Map<string, "ok" | "FAIL">();
+	const tests = new Map<string, Map<string, string>>();
+	let pending = new Map<string, string>();
+	for (const line of text.split("\n")) {
+		const t = /^--- (PASS|FAIL|SKIP): (\S+)/.exec(line);
+		if (t) {
+			pending.set(t[2], t[1]);
+			continue;
+		}
+		const p = /^(ok|FAIL)[ \t]+(\S+)[ \t]+(?:[\d.]+s|\(cached\)|\[[^\]]+\])/.exec(line);
+		if (p) {
+			pkgs.set(p[2], p[1] as "ok" | "FAIL");
+			tests.set(p[2], pending);
+			pending = new Map();
+		}
+	}
+	if (pending.size) tests.set("", pending); // a package still running
+	const verbose = /^=== RUN /m.test(text);
+	const all = [...tests.values()].flatMap((m) => [...m.values()]);
+	const n = (s: string) => all.filter((x) => x === s).length;
+	const silentFailure = [...pkgs].some(([pkg, r]) => r === "FAIL" && ![...(tests.get(pkg)?.values() ?? [])].includes("FAIL"));
+	if (verbose && all.length && !silentFailure) {
 		return { runner: "go test", passed: n("PASS"), failed: n("FAIL"), skipped: n("SKIP"), unit: "tests" };
 	}
-	if (!pkgs.length) return undefined;
+	if (!pkgs.size) return undefined;
+	const results = [...pkgs.values()];
 	return {
 		runner: "go test",
-		passed: pkgs.filter((m) => m[1] === "ok").length,
-		failed: pkgs.filter((m) => m[1] === "FAIL").length,
+		passed: results.filter((r) => r === "ok").length,
+		failed: results.filter((r) => r === "FAIL").length,
 		skipped: 0,
 		unit: "packages",
 	};
@@ -121,9 +163,15 @@ export function testSummary(output: string | undefined): TestSummary | undefined
 	return undefined;
 }
 
+/** Whether the run failed: a failing test, or a test file or suite that failed outright. */
+export function testsFailed(s: TestSummary): boolean {
+	return s.failed > 0 || (s.failedFiles ?? 0) > 0;
+}
+
 /** "2 failed · 110 passed · 1 skipped" (failures first, zero counts left out). */
 export function testSummaryText(s: TestSummary): string {
 	const parts: string[] = [];
+	if (s.failedFiles) parts.push(`${s.failedFiles} ${s.runner === "jest" ? "suite" : "file"}${s.failedFiles === 1 ? "" : "s"} failed`);
 	if (s.failed) parts.push(`${s.failed} failed`);
 	parts.push(`${s.passed} passed`);
 	if (s.skipped) parts.push(`${s.skipped} skipped`);

@@ -1,12 +1,13 @@
-import { TestSummary, testSummaryText } from "../../data/testSummary";
+import { TestSummary, testSummaryText, testsFailed } from "../../data/testSummary";
 import { ToolRenderer, clipLines, str } from "./common";
 
 /** Fill a test summary line (or empty it when there is none). */
 export function renderTestSummary(el: HTMLElement, s: TestSummary | undefined) {
 	el.empty();
-	el.toggleClass("is-fail", !!s && s.failed > 0);
-	el.toggleClass("is-pass", !!s && s.failed === 0);
-	if (s) el.setText(`${s.failed ? "✗" : "✓"} ${testSummaryText(s)}`);
+	const failed = !!s && testsFailed(s);
+	el.toggleClass("is-fail", failed);
+	el.toggleClass("is-pass", !!s && !failed);
+	if (s) el.setText(`${failed ? "✗" : "✓"} ${testSummaryText(s)}`);
 }
 
 export const terminal: ToolRenderer = (el, call, ctx) => {

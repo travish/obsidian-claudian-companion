@@ -24,7 +24,7 @@ export function keepImage(model: SessionModel, call: ToolCall, content: unknown)
 	const data = src?.type === "base64" && typeof src.data === "string" ? src.data : "";
 	const mediaType = typeof src?.media_type === "string" ? src.media_type : "";
 	call.image = undefined;
-	if (!data || !IMAGE_TYPES.test(mediaType) || !BASE64.test(data)) {
+	if (!data || !IMAGE_TYPES.test(mediaType) || data.length % 4 !== 0 || !BASE64.test(data)) {
 		call.imageNote = "The image isn't in a format that can be shown.";
 		return;
 	}
