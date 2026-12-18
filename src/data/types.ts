@@ -57,6 +57,10 @@ export interface TextLimits {
 
 export const DEFAULT_TEXT_LIMITS: TextLimits = { messageChars: 2000, resultChars: 6000 };
 
+/** custom-title (a rename) > ai-title > summary > live status name. */
+export type TitleSource = "custom" | "ai" | "summary" | "live";
+export const TITLE_RANK: Record<TitleSource, number> = { live: 0, summary: 1, ai: 2, custom: 3 };
+
 export interface SessionModel {
 	limits: TextLimits;
 	id: string;
@@ -64,6 +68,8 @@ export interface SessionModel {
 	projectDir: string;
 	cwd?: string;
 	title?: string;
+	/** Where `title` came from; a higher-ranked source isn't overwritten by a lower one (see TITLE_RANK). */
+	titleSource?: TitleSource;
 	firstPrompt?: string;
 	entrypoint?: string;
 	model?: string;
