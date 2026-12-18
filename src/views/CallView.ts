@@ -71,6 +71,7 @@ export class CallView extends ItemView {
 			ticker: root.createDiv({ cls: "cc-ticker" }),
 		};
 		this.registerEvent(this.plugin.store.on("changed", () => this.render()));
+		this.registerEvent(this.plugin.store.on("poll-failed", () => this.render()));
 		this.render();
 	}
 

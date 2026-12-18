@@ -7,6 +7,7 @@ Claudian runs Claude Code through the Agent SDK, so every chat is written as a n
 - **Sessions board**: every recent session grouped by state: *Needs you*, *Working*, *Your turn*, *Idle*, *Done*. Each card shows the title, the current tool, output tokens (⚡), sub-agents (👥), and indicators: ⏳ tool running over a minute, 💤 quiet mid-turn, ✗ failed tool calls, ♻ repeating the same call.
 - **Live call**: the session as a call. The lead agent and its sub-agents appear as tiles in a tree, and whoever is talking gets the spotlight. A *shared screen* shows the current tool: terminal output for Bash/PowerShell, a diff for Edit/Write, file contents for Read, the todo list for TodoWrite. File paths in the vault are clickable. Below it, a ticker shows what was said.
 - **Status bar**: live counts, which turn red when a session needs you.
+- **Notifications**: when a session starts needing you, a notice says which one and why (a question, a plan to approve, a likely permission prompt, or a turn that ended with a question). Click it, or use its **Open live call** button (reachable with the keyboard), to open that session in the live call. When Obsidian isn't the focused window you also get a desktop notification; clicking it brings Obsidian to the front, restoring it if minimized. Each session alerts once per wait, and quiet hours can silence alerts.
 
 CLI sessions started in the vault folder show up too.
 
@@ -15,10 +16,15 @@ CLI sessions started in the vault folder show up too.
 - *Claudian Companion: Open sessions board*
 - *Claudian Companion: Open live call*
 - *Claudian Companion: Refresh sessions now*
+- *Claudian Companion: Send a test notification*
 
 ## Settings
 
 Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project, look-back window, follow newest session, idle threshold, refresh interval, status bar, lead agent name.
+
+**Notifications:** on/off, desktop notifications (on), quiet hours (off; 22:00–07:00 by default), and a button to send a test notification.
+
+**Text limits:** feed preview length (300) and lines (3), stored message length (2000) and stored tool output length (6000); 0 means no limit.
 
 ## How state is worked out
 

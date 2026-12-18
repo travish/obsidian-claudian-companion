@@ -109,6 +109,8 @@ export interface Indicators {
 export interface SessionView {
 	model: SessionModel;
 	state: SessionState;
+	/** Why the session needs you, when `state` is `needs-you`. */
+	reason?: string;
 	indicators: Indicators;
 	live?: LiveStatus;
 	currentTool?: ToolCall;

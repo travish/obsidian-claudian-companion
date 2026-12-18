@@ -2,6 +2,9 @@ import { FileSystemAdapter, Plugin, WorkspaceLeaf } from "obsidian";
 import { SessionStore, StoreOptions } from "./data/store";
 import { CompanionSettingTab, CompanionSettings, DEFAULT_SETTINGS } from "./settings";
 import { StatusBar } from "./ui/StatusBar";
+import { Notifier } from "./ui/Notifier";
+import { DEFAULT_TEXT_LIMITS, SessionView } from "./data/types";
+import { newSession } from "./data/transcript";
 import { BoardView } from "./views/BoardView";
 import { CallView } from "./views/CallView";
 import { BOARD_VIEW, CALL_VIEW } from "./views/shared";
@@ -11,6 +14,7 @@ export default class ClaudianCompanionPlugin extends Plugin {
 	store!: SessionStore;
 	vaultPath = "";
 	private statusBar?: StatusBar;
+	private notifier?: Notifier;
 
 	async onload() {
 		await this.loadSettings();
@@ -25,9 +29,24 @@ export default class ClaudianCompanionPlugin extends Plugin {
 		this.addCommand({ id: "open-board", name: "Open sessions board", callback: () => void this.openBoard() });
 		this.addCommand({ id: "open-call", name: "Open live call", callback: () => void this.openCall() });
 		this.addCommand({ id: "refresh", name: "Refresh sessions now", callback: () => void this.store.poll() });
+		this.addCommand({ id: "test-notification", name: "Send a test notification", callback: () => this.sendTestNotification() });
 
 		this.statusBar = new StatusBar(this.addStatusBarItem(), this.store, () => void this.openBoard());
-		this.registerEvent(this.store.on("changed", () => this.statusBar?.render(this.settings.statusBar)));
+		this.notifier = new Notifier(this);
+		this.registerEvent(
+			this.store.on("changed", () => {
+				this.statusBar?.render(this.settings.statusBar);
+				this.notifier?.onSessionsChanged();
+			}),
+		);
+		this.registerEvent(
+			this.store.on("poll-failed", () => {
+				// Views are re-derived after a failed poll too, so keep the status bar in step with the board.
+				this.statusBar?.render(this.settings.statusBar);
+				// Not onSessionsChanged(): a failed poll must not count toward alerts.
+				this.notifier?.onPollFailed();
+			}),
+		);
 		this.addSettingTab(new CompanionSettingTab(this.app, this));
 
 		this.app.workspace.onLayoutReady(() => this.store.start());
@@ -59,6 +78,24 @@ export default class ClaudianCompanionPlugin extends Plugin {
 		await this.saveData(this.settings);
 		this.store.setOptions(this.storeOptions());
 		this.statusBar?.render(this.settings.statusBar);
+	}
+
+	/**
+	 * Sample alert, using the newest real session if there is one so clicking it goes somewhere.
+	 * With no sessions the sample has an empty id, so clicking it opens the call view unpinned
+	 * (following the newest session) rather than pinning a session that doesn't exist.
+	 */
+	sendTestNotification() {
+		const real = this.store.newestActive();
+		const sample: SessionView = real
+			? { ...real, reason: "This is a test notification" }
+			: {
+					model: Object.assign(newSession("", "", "", DEFAULT_TEXT_LIMITS), { title: "Example session" }),
+					state: "needs-you",
+					reason: "This is a test notification",
+					indicators: { quiet: false, failures: 0, looping: false },
+				};
+		this.notifier?.alert(sample, true);
 	}
 
 	private async openView(type: string, where: "right" | "tab"): Promise<WorkspaceLeaf | null> {
