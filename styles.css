@@ -178,3 +178,14 @@
 .cc-recent-call.is-error .cc-recent-icon { color: var(--text-error); }
 .cc-recent-call.is-running .cc-recent-icon { color: var(--color-green); }
 .cc-screen-back { margin-left: auto; font-size: var(--font-ui-smaller); }
+
+/* Context gauge (#4) */
+.cc-ctx { display: inline-flex; align-items: center; gap: var(--size-4-1); }
+.cc-ctx-bar { display: inline-block; width: 36px; height: 4px; border-radius: 2px; background: var(--background-modifier-border); overflow: hidden; }
+.cc-ctx-fill { display: block; height: 100%; background: var(--text-faint); }
+.cc-ctx-warn .cc-ctx-text { color: var(--color-orange); }
+.cc-ctx-warn .cc-ctx-fill { background: var(--color-orange); }
+.cc-ctx-danger .cc-ctx-text { color: var(--color-red); }
+.cc-ctx-danger .cc-ctx-fill { background: var(--color-red); }
+.cc-inspector-stat .cc-ctx-bar { width: 100%; }
+.cc-inspector-stat .cc-ctx { display: flex; }
