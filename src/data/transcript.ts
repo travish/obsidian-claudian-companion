@@ -3,7 +3,7 @@ import { isMissing } from "./paths";
 import { Agent, DEFAULT_TEXT_LIMITS, MAIN_AGENT, SessionModel, TextLimits, TITLE_RANK, TitleSource, ToolCall } from "./types";
 
 /** Keep memory bounded on long sessions. */
-const MAX_EVENTS = 600;
+export const MAX_EVENTS = 600;
 /** Tool calls remembered per agent for the inspector. */
 export const RECENT_TOOLS = 20;
 /** Characters kept of a sub-agent's final report (its spawn call's result), whatever the result limit. */
@@ -194,6 +194,8 @@ export function newSession(id: string, file: string, projectDir: string, limits:
 		lastActivity: 0,
 		countedMessages: new Set(),
 		seenToolIds: new Set(),
+		tasks: new Map(),
+		pendingTaskEnds: new Map(),
 	};
 }
 
@@ -270,6 +272,71 @@ function clip(s: string, n: number): string {
 	return n > 0 && s.length > n ? s.slice(0, n) + "\n…" : s;
 }
 
+/** Record a background command started by `call`, or the end of one stopped with TaskStop. */
+function applyTaskResult(model: SessionModel, call: ToolCall, extra: Rec, t: number) {
+	const id = extra.backgroundTaskId;
+	const path = extra.backgroundOutputPath;
+	if (typeof id === "string" && id && typeof path === "string" && path) {
+		call.taskId = id;
+		if (!model.tasks.has(id)) {
+			model.tasks.set(id, { id, toolId: call.id, agentId: call.agentId, outputPath: path, start: t || call.start });
+			const early = model.pendingTaskEnds.get(id);
+			if (early) {
+				model.pendingTaskEnds.delete(id);
+				endTask(model, id, early.t, early.status, early.summary);
+			}
+		}
+		return;
+	}
+	if (call.name === "TaskStop" && typeof extra.task_id === "string") endTask(model, extra.task_id, t, "stopped");
+}
+
+function endTask(model: SessionModel, id: string, t: number, status?: string, summary?: string) {
+	const task = model.tasks.get(id);
+	if (!task) {
+		// Keep it for a start that may still come (bounded: these are rare).
+		if (!model.pendingTaskEnds.has(id) && model.pendingTaskEnds.size < 100) model.pendingTaskEnds.set(id, { t, status, summary });
+		return;
+	}
+	if (task.end !== undefined) return;
+	task.end = t || task.start;
+	task.status = status;
+	task.summary = summary;
+	// Its call was kept past eviction only while the command ran: drop both if its event is gone.
+	if (!model.events.some((e) => e.toolId === task.toolId)) {
+		model.tools.delete(task.toolId);
+		model.tasks.delete(id);
+	}
+}
+
+/**
+ * The starting call of background command `taskId` if it has ended and no other tool call (of
+ * `forAgent`, if given) has started since: a screen that was showing it keeps it up to show how it ended.
+ */
+export function justEndedTaskCall(model: SessionModel, taskId: string, forAgent?: string): ToolCall | undefined {
+	const task = model.tasks.get(taskId);
+	if (!task || task.end === undefined || (forAgent && task.agentId !== forAgent)) return undefined;
+	const end = task.end;
+	const later = model.events.some((e) => e.toolId && e.toolId !== task.toolId && e.ts > end && (!forAgent || e.agentId === forAgent));
+	return later ? undefined : model.tools.get(task.toolId);
+}
+
+function runningTask(model: SessionModel, call: ToolCall): boolean {
+	const task = call.taskId ? model.tasks.get(call.taskId) : undefined;
+	return !!task && task.end === undefined;
+}
+
+/** Parse a `<task-notification>` user record: Claude Code's report that a background task ended. */
+export function taskNotification(content: unknown): { id: string; status?: string; summary?: string } | undefined {
+	let text = "";
+	if (typeof content === "string") text = content;
+	else if (Array.isArray(content)) for (const b of content as Rec[]) if (b?.type === "text" && typeof b.text === "string") text += b.text;
+	if (!text.includes("<task-notification>")) return undefined;
+	const tag = (name: string) => text.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`))?.[1]?.trim();
+	const id = tag("task-id");
+	return id ? { id, status: tag("status"), summary: tag("summary") } : undefined;
+}
+
 function touch(model: SessionModel, agent: Agent, t: number) {
 	if (!t) return;
 	if (!agent.firstActivity) agent.firstActivity = t;
@@ -294,6 +361,15 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 		case "cost-state":
 			if (isMain && typeof rec.totalCostUSD === "number") model.costUSD = rec.totalCostUSD;
 			return;
+		case "queue-operation":
+		case "attachment": {
+			// A task that ends while the agent is busy is queued: "enqueue" is written when it ends,
+			// then an attachment when the agent takes it. (When idle, it arrives as a user record.)
+			const queued = rec.type === "queue-operation" ? (rec.operation === "enqueue" ? rec.content : undefined) : rec.attachment?.type === "queued_command" ? rec.attachment.prompt : undefined;
+			const notice = taskNotification(queued);
+			if (notice) endTask(model, notice.id, ts(rec), notice.status, notice.summary);
+			return;
+		}
 		case "user":
 		case "assistant":
 			break;
@@ -314,6 +390,11 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 		if (rec.isMeta) return;
 		const content = msg.content;
 		const promptText = userPromptText(rec) ?? "";
+		const notice = taskNotification(content);
+		if (notice) endTask(model, notice.id, t, notice.status, notice.summary);
+		// `toolUseResult` describes the record's tool result; only trust it when there is exactly one.
+		const results = Array.isArray(content) ? (content as Rec[]).filter((b) => b?.type === "tool_result").length : 0;
+		const extra: Rec | undefined = results === 1 && rec.toolUseResult && typeof rec.toolUseResult === "object" ? rec.toolUseResult : undefined;
 		if (Array.isArray(content)) {
 			for (const block of content as Rec[]) {
 				if (block?.type === "tool_result") {
@@ -327,6 +408,7 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 						call.result = clip(resultText(block.content), limit);
 						const owner = model.agents.get(call.agentId);
 						if (owner && firstResult && call.isError) owner.failedTools++;
+						if (extra) applyTaskResult(model, call, extra, t);
 					}
 				}
 			}
@@ -401,8 +483,12 @@ function pushEvent(model: SessionModel, ev: SessionModel["events"][number]) {
 		for (const d of dropped) {
 			if (!d.toolId) continue;
 			const call = model.tools.get(d.toolId);
-			// Keep pending calls and calls that spawned sub-agents.
-			if (call && call.end !== undefined && !isAgentTool(call.name)) model.tools.delete(d.toolId);
+			// Keep pending calls, calls that spawned sub-agents, and calls whose background command still
+			// runs (the shared screen shows its output); endTask removes the latter once it ends.
+			if (call && call.end !== undefined && !isAgentTool(call.name) && !runningTask(model, call)) {
+				model.tools.delete(d.toolId);
+				if (call.taskId) model.tasks.delete(call.taskId); // a finished background command goes with its call
+			}
 		}
 	}
 }
