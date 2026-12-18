@@ -1,6 +1,6 @@
 import { Events } from "obsidian";
 import { join } from "path";
-import { JsonlTail, applyRecord, linkSubagent, newSession, registerSubagent, SubagentMeta } from "./transcript";
+import { HEAD_SCAN_BYTES, JsonlTail, applyRecord, linkSubagent, mergeHead, newSession, registerSubagent, scanHead, setTitle, SubagentMeta } from "./transcript";
 import { agentIdFromFile, encodeProjectDir, listDirs, listFiles, readJson, resolveClaudeDir, sessionIdFromFile } from "./paths";
 import { classifyWithReason, currentTool, indicators, ClassifyOptions } from "./state";
 import { LiveStatus, SessionModel, SessionView, STATE_ORDER, TextLimits } from "./types";
@@ -24,6 +24,8 @@ interface Tracked {
 	main: JsonlTail;
 	subs: Map<string, JsonlTail>;
 	subMetaChecked: Map<string, number>;
+	/** Whether the skipped head of a large main transcript was scanned for title and first prompt. */
+	headScanned: boolean;
 }
 
 /**
@@ -140,6 +142,7 @@ export class SessionStore extends Events {
 						main: new JsonlTail(f.path),
 						subs: new Map(),
 						subMetaChecked: new Map(),
+						headScanned: false,
 					};
 					t.model.agents.get("main")!.name = this.opts.leadName || "Lead";
 					this.tracked.set(id, t);
@@ -161,6 +164,12 @@ export class SessionStore extends Events {
 		const recs = await t.main.read();
 		for (const r of recs) applyRecord(t.model, r as Record<string, unknown>);
 		if (recs.length) changed = true;
+		// Large transcripts are read from the tail only: scan the head once for the title and first prompt (#3).
+		if (t.main.startOffset > 0 && !t.headScanned) {
+			mergeHead(t.model, await scanHead(t.model.file, Math.min(HEAD_SCAN_BYTES, t.main.startOffset)));
+			t.headScanned = true;
+			changed = true;
+		}
 
 		const subDir = join(t.model.projectDir, t.model.id, "subagents");
 		const subFiles = await listFiles(subDir, (n) => n.startsWith("agent-") && n.endsWith(".jsonl"));
@@ -210,7 +219,7 @@ export class SessionStore extends Events {
 			.filter((t) => t.model.lastActivity > 0)
 			.map((t) => {
 				const live = this.live.get(t.model.id);
-				if (live?.name && !t.model.title) t.model.title = live.name;
+				if (live?.name && !t.model.title) setTitle(t.model, live.name, "live");
 				const { state, reason } = classifyWithReason(t.model, now, live, opts);
 				return {
 					model: t.model,

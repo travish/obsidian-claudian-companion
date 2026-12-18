@@ -1,6 +1,6 @@
 import { promises as fsp } from "fs";
 import { isMissing } from "./paths";
-import { Agent, DEFAULT_TEXT_LIMITS, MAIN_AGENT, SessionModel, TextLimits, ToolCall } from "./types";
+import { Agent, DEFAULT_TEXT_LIMITS, MAIN_AGENT, SessionModel, TextLimits, TITLE_RANK, TitleSource, ToolCall } from "./types";
 
 /** Keep memory bounded on long sessions. */
 const MAX_EVENTS = 600;
@@ -21,6 +21,11 @@ export class JsonlTail {
 	private partial = "";
 	size = 0;
 	mtimeMs = 0;
+	/**
+	 * Byte offset where reading began on the first (or a post-truncation) read. Greater than 0 means
+	 * the head of the file was skipped, so its title and first prompt need `scanHead`.
+	 */
+	startOffset = 0;
 
 	constructor(public readonly path: string, private readonly initialTail = INITIAL_TAIL_BYTES) {}
 
@@ -41,10 +46,15 @@ export class JsonlTail {
 		let offset = this.offset;
 		let partial = this.partial;
 		let skipFirstLine = false;
+		let startOffset = this.startOffset;
 		if (offset < 0 || st.size < offset) {
 			// First read, or file was truncated/replaced.
 			offset = Math.max(0, st.size - this.initialTail);
+			// The first line in the window may be partial, so it is dropped. Start one byte early: if that
+			// byte is a newline, the dropped "line" is empty and a line starting exactly at the window is kept.
+			if (offset > 0) offset--;
 			skipFirstLine = offset > 0;
+			startOffset = offset;
 			partial = "";
 		}
 		let text = "";
@@ -60,6 +70,7 @@ export class JsonlTail {
 			}
 		}
 		this.offset = offset;
+		this.startOffset = startOffset;
 		this.partial = partial;
 		this.size = st.size;
 		this.mtimeMs = st.mtimeMs;
@@ -82,6 +93,92 @@ export class JsonlTail {
 			}
 		}
 		return out;
+	}
+}
+
+/** How much of a transcript's head to scan for its title and first prompt when only the tail was read. */
+export const HEAD_SCAN_BYTES = 1024 * 1024;
+const HEAD_CHUNK = 64 * 1024;
+/** How far past the scan limit to read to finish the line that crosses it. */
+const HEAD_OVERRUN = 1024 * 1024;
+
+export interface HeadInfo {
+	title?: { title: string; source: TitleSource };
+	firstPrompt?: string;
+	/** Bytes actually scanned. */
+	scanned: number;
+}
+
+/**
+ * Read the start of a transcript, up to `maxBytes`, for the session title and the first prompt the
+ * person typed. Stops early once both are found. Reads in chunks and only parses whole lines.
+ * A missing file gives an empty result; other errors are thrown (see `isMissing`).
+ */
+export async function scanHead(path: string, maxBytes = HEAD_SCAN_BYTES): Promise<HeadInfo> {
+	const info: HeadInfo = { scanned: 0 };
+	let fh;
+	try {
+		fh = await fsp.open(path, "r");
+	} catch (e) {
+		if (isMissing(e)) return info;
+		throw e;
+	}
+	const take = (line: string) => {
+		if (!line.trim()) return;
+		let rec: Rec;
+		try {
+			rec = JSON.parse(line);
+		} catch {
+			return;
+		}
+		// JSON.parse accepts `null`, numbers etc.; skip anything that isn't a record, as applyRecord does.
+		if (!rec || typeof rec !== "object" || rec.isSidechain) return;
+		const t = titleOf(rec);
+		// Keep the best-ranked title seen; for equal rank, the later one (as applyRecord would).
+		if (t && (!info.title || TITLE_RANK[t.source] >= TITLE_RANK[info.title.source])) info.title = t;
+		if (!info.firstPrompt) info.firstPrompt = userPromptText(rec);
+	};
+	try {
+		// Unfinished lines are kept as bytes and decoded only once complete, so a UTF-8 character
+		// split across two chunks isn't corrupted.
+		let pending = Buffer.alloc(0);
+		const buf = Buffer.alloc(HEAD_CHUNK);
+		// Past `maxBytes`, keep reading only to finish the line in progress (bounded by HEAD_OVERRUN):
+		// the tail reader skips that line, so stopping mid-line would lose it from both sides.
+		const hardLimit = maxBytes + HEAD_OVERRUN;
+		// `info.scanned - pending.length` is where the unfinished line starts. A line starting exactly at
+		// `maxBytes` is included too, in case the tail reader treated it as partial.
+		while (info.scanned - pending.length <= maxBytes && info.scanned < hardLimit) {
+			const { bytesRead } = await fh.read(buf, 0, Math.min(HEAD_CHUNK, hardLimit - info.scanned), info.scanned);
+			if (bytesRead === 0) break;
+			info.scanned += bytesRead;
+			const data = pending.length ? Buffer.concat([pending, buf.subarray(0, bytesRead)]) : buf.subarray(0, bytesRead);
+			let start = 0;
+			let nl: number;
+			while ((nl = data.indexOf(0x0a, start)) !== -1) {
+				take(data.toString("utf8", start, nl));
+				start = nl + 1;
+			}
+			pending = Buffer.from(data.subarray(start)); // copy: `buf` is reused
+			if (info.firstPrompt && info.title) break;
+		}
+	} finally {
+		await fh.close();
+	}
+	return info;
+}
+
+/**
+ * Merge what `scanHead` found into a model built from the tail. The head's first prompt is truly the
+ * first, so it replaces one taken from the tail. The head's title only applies if it outranks the
+ * tail's: for equal rank the tail's is newer.
+ */
+export function mergeHead(model: SessionModel, head: HeadInfo): void {
+	if (head.firstPrompt) model.firstPrompt = head.firstPrompt.slice(0, 200);
+	const t = head.title;
+	if (t && (!model.titleSource || TITLE_RANK[t.source] > TITLE_RANK[model.titleSource])) {
+		model.title = t.title;
+		model.titleSource = t.source;
 	}
 }
 
@@ -129,6 +226,35 @@ function isInjected(text: string): boolean {
 	return t.startsWith("<") || t.startsWith("[Request interrupted") || t.startsWith("Caveat:");
 }
 
+/** The text a person typed in a user record, or undefined (meta records, tool results only, injected text). */
+export function userPromptText(rec: Rec): string | undefined {
+	if (rec?.type !== "user" || rec.isMeta) return undefined;
+	const content = rec.message?.content;
+	let text = "";
+	if (typeof content === "string") text = content;
+	else if (Array.isArray(content)) {
+		for (const block of content as Rec[]) {
+			if (block?.type === "text" && typeof block.text === "string") text += (text ? "\n" : "") + block.text;
+		}
+	}
+	return text && !isInjected(text) ? text : undefined;
+}
+
+/** A session title carried by a title record, with its source. */
+export function titleOf(rec: Rec): { title: string; source: TitleSource } | undefined {
+	if (rec?.type === "custom-title" && rec.customTitle) return { title: String(rec.customTitle), source: "custom" };
+	if (rec?.type === "ai-title" && rec.aiTitle) return { title: String(rec.aiTitle), source: "ai" };
+	if (rec?.type === "summary" && rec.summary) return { title: String(rec.summary), source: "summary" };
+	return undefined;
+}
+
+/** Set the title unless the current one comes from a higher-ranked source (e.g. keep a rename over an AI title). */
+export function setTitle(model: SessionModel, title: string, source: TitleSource): void {
+	if (model.titleSource && TITLE_RANK[model.titleSource] > TITLE_RANK[source]) return;
+	model.title = title;
+	model.titleSource = source;
+}
+
 function resultText(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (Array.isArray(content)) {
@@ -159,14 +285,12 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 
 	switch (rec.type) {
 		case "ai-title":
-			if (isMain && rec.aiTitle) model.title = rec.aiTitle;
-			return;
 		case "custom-title":
-			if (isMain && rec.customTitle) model.title = rec.customTitle;
+		case "summary": {
+			const found = isMain ? titleOf(rec) : undefined;
+			if (found) setTitle(model, found.title, found.source);
 			return;
-		case "summary":
-			if (isMain && rec.summary && !model.title) model.title = rec.summary;
-			return;
+		}
 		case "cost-state":
 			if (isMain && typeof rec.totalCostUSD === "number") model.costUSD = rec.totalCostUSD;
 			return;
@@ -189,10 +313,8 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 	if (rec.type === "user") {
 		if (rec.isMeta) return;
 		const content = msg.content;
-		let promptText = "";
-		if (typeof content === "string") {
-			promptText = content;
-		} else if (Array.isArray(content)) {
+		const promptText = userPromptText(rec) ?? "";
+		if (Array.isArray(content)) {
 			for (const block of content as Rec[]) {
 				if (block?.type === "tool_result") {
 					const call = model.tools.get(block.tool_use_id);
@@ -206,14 +328,12 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 						const owner = model.agents.get(call.agentId);
 						if (owner && firstResult && call.isError) owner.failedTools++;
 					}
-				} else if (block?.type === "text" && typeof block.text === "string") {
-					promptText += (promptText ? "\n" : "") + block.text;
 				}
 			}
 		}
 		touch(model, agent, t);
 		if (isMain) model.lastRole = "user";
-		if (promptText && !isInjected(promptText)) {
+		if (promptText) {
 			if (isMain && !model.firstPrompt) model.firstPrompt = promptText.slice(0, 200);
 			if (!isMain && agent.firstPrompt === undefined) agent.firstPrompt = clip(promptText, REPORT_CHARS);
 			if (isMain) model.lastPrompt = clip(promptText, model.limits.messageChars);
