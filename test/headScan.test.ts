@@ -51,7 +51,36 @@ describe("scanHead", () => {
 		writeFileSync(f, filler(200 * 1024) + prompt("too late"));
 		const h = await scanHead(f, 100 * 1024);
 		expect(h.firstPrompt).toBeUndefined();
-		expect(h.scanned).toBe(100 * 1024);
+		// Reads on only to finish the line crossing the limit, then stops.
+		expect(h.scanned).toBeGreaterThanOrEqual(100 * 1024);
+		expect(h.scanned).toBeLessThan(100 * 1024 + 64 * 1024 + 1);
+	});
+
+	it("finishes the line that crosses the limit, so the tail reader's skipped line isn't lost", async () => {
+		const f = join(root, "s.jsonl");
+		const head = line({ type: "attachment" });
+		const first = prompt("The opening prompt " + "y".repeat(500));
+		writeFileSync(f, head + first + filler(1024));
+		// Limit falls in the middle of the prompt line, as when the tail window starts there.
+		expect((await scanHead(f, head.length + 10)).firstPrompt).toMatch(/^The opening prompt/);
+	});
+
+	it("keeps UTF-8 characters intact across 64 KB chunk boundaries", async () => {
+		const f = join(root, "s.jsonl");
+		const pad = line({ type: "attachment", pad: "" });
+		// Place a 4-byte emoji so that it straddles the 65,536-byte boundary.
+		const before = 64 * 1024 - pad.length - Buffer.byteLength('{"timestamp":"2026-12-18T10:00:00Z","type":"user","message":{"content":"') - 2;
+		const text = "a".repeat(before) + "🎸 review the album";
+		writeFileSync(f, pad + prompt(text));
+		const h = await scanHead(f);
+		expect(h.firstPrompt).toBe(text);
+		expect(h.firstPrompt).not.toContain("\uFFFD");
+	});
+
+	it("skips lines that parse to non-records, such as null", async () => {
+		const f = join(root, "s.jsonl");
+		writeFileSync(f, 'null\n42\n"text"\n' + prompt("still found"));
+		expect((await scanHead(f)).firstPrompt).toBe("still found");
 	});
 
 	it("returns nothing for a missing file", async () => {
@@ -79,7 +108,32 @@ describe("mergeHead", () => {
 	});
 });
 
+const opts = () => ({
+	claudeDir: root, vaultPath: "C:\\vault", allProjects: false, pollMs: 1000, idleMinutes: 3, lookbackHours: 24, leadName: "Lead",
+	limits: { messageChars: 2000, resultChars: 6000 },
+});
+
 describe("SessionStore with a transcript larger than the tail window", () => {
+	it("recovers the first prompt when the tail window starts inside its line", async () => {
+		const proj = join(root, "projects", "C--vault");
+		mkdirSync(proj, { recursive: true });
+		const head = line({ type: "attachment" });
+		const first = prompt("The real opening prompt " + "z".repeat(4000));
+		const later = prompt("a later prompt");
+		// Size the file so the 4 MB tail window starts 10 bytes into the opening prompt's line.
+		const total = INITIAL_TAIL_BYTES + head.length + 10;
+		const fillLen = total - head.length - first.length - later.length;
+		const base = say("", "fill");
+		const fill = say("x".repeat(fillLen - base.length), "fill");
+		expect(head.length + first.length + fill.length + later.length).toBe(total);
+		writeFileSync(join(proj, "edge.jsonl"), head + first + fill + later);
+		const store = new SessionStore(opts());
+		await store.poll();
+		const m = store.get("edge")!.model;
+		expect(m.firstPrompt).toMatch(/^The real opening prompt/);
+		expect(m.lastPrompt).toBe("a later prompt");
+	});
+
 	it("recovers the title and first prompt from the head", async () => {
 		const proj = join(root, "projects", "C--vault");
 		mkdirSync(proj, { recursive: true });
@@ -89,10 +143,7 @@ describe("SessionStore with a transcript larger than the tail window", () => {
 				filler(INITIAL_TAIL_BYTES + 512 * 1024) +
 				prompt("now check the last ten") + say("Done.", "end"),
 		);
-		const store = new SessionStore({
-			claudeDir: root, vaultPath: "C:\\vault", allProjects: false, pollMs: 1000, idleMinutes: 3, lookbackHours: 24, leadName: "Lead",
-			limits: { messageChars: 2000, resultChars: 6000 },
-		});
+		const store = new SessionStore(opts());
 		await store.poll();
 		const v = store.get("big")!;
 		expect(v.model.title).toBe("Album review migration");

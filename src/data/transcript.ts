@@ -96,6 +96,8 @@ export class JsonlTail {
 /** How much of a transcript's head to scan for its title and first prompt when only the tail was read. */
 export const HEAD_SCAN_BYTES = 1024 * 1024;
 const HEAD_CHUNK = 64 * 1024;
+/** How far past the scan limit to read to finish the line that crosses it. */
+const HEAD_OVERRUN = 1024 * 1024;
 
 export interface HeadInfo {
 	title?: { title: string; source: TitleSource };
@@ -118,30 +120,42 @@ export async function scanHead(path: string, maxBytes = HEAD_SCAN_BYTES): Promis
 		if (isMissing(e)) return info;
 		throw e;
 	}
+	const take = (line: string) => {
+		if (!line.trim()) return;
+		let rec: Rec;
+		try {
+			rec = JSON.parse(line);
+		} catch {
+			return;
+		}
+		// JSON.parse accepts `null`, numbers etc.; skip anything that isn't a record, as applyRecord does.
+		if (!rec || typeof rec !== "object" || rec.isSidechain) return;
+		const t = titleOf(rec);
+		// Keep the best-ranked title seen; for equal rank, the later one (as applyRecord would).
+		if (t && (!info.title || TITLE_RANK[t.source] >= TITLE_RANK[info.title.source])) info.title = t;
+		if (!info.firstPrompt) info.firstPrompt = userPromptText(rec);
+	};
 	try {
-		let partial = "";
+		// Unfinished lines are kept as bytes and decoded only once complete, so a UTF-8 character
+		// split across two chunks isn't corrupted.
+		let pending = Buffer.alloc(0);
 		const buf = Buffer.alloc(HEAD_CHUNK);
-		while (info.scanned < maxBytes) {
-			const want = Math.min(HEAD_CHUNK, maxBytes - info.scanned);
-			const { bytesRead } = await fh.read(buf, 0, want, info.scanned);
+		// Past `maxBytes`, keep reading only to finish the line in progress (bounded by HEAD_OVERRUN):
+		// the tail reader skips that line, so stopping mid-line would lose it from both sides.
+		const hardLimit = maxBytes + HEAD_OVERRUN;
+		// `info.scanned - pending.length` is where the unfinished line starts.
+		while (info.scanned - pending.length < maxBytes && info.scanned < hardLimit) {
+			const { bytesRead } = await fh.read(buf, 0, Math.min(HEAD_CHUNK, hardLimit - info.scanned), info.scanned);
 			if (bytesRead === 0) break;
 			info.scanned += bytesRead;
-			const lines = (partial + buf.subarray(0, bytesRead).toString("utf8")).split("\n");
-			partial = lines.pop() ?? "";
-			for (const line of lines) {
-				if (!line.trim()) continue;
-				let rec: Rec;
-				try {
-					rec = JSON.parse(line);
-				} catch {
-					continue;
-				}
-				if (rec.isSidechain) continue;
-				const t = titleOf(rec);
-				// Keep the best-ranked title seen; for equal rank, the later one (as applyRecord would).
-				if (t && (!info.title || TITLE_RANK[t.source] >= TITLE_RANK[info.title.source])) info.title = t;
-				if (!info.firstPrompt) info.firstPrompt = userPromptText(rec);
+			const data = pending.length ? Buffer.concat([pending, buf.subarray(0, bytesRead)]) : buf.subarray(0, bytesRead);
+			let start = 0;
+			let nl: number;
+			while ((nl = data.indexOf(0x0a, start)) !== -1) {
+				take(data.toString("utf8", start, nl));
+				start = nl + 1;
 			}
+			pending = Buffer.from(data.subarray(start)); // copy: `buf` is reused
 			if (info.firstPrompt && info.title) break;
 		}
 	} finally {
