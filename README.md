@@ -7,6 +7,7 @@ Claudian runs Claude Code through the Agent SDK, so every chat is written as a n
 - **Sessions board**: every recent session grouped by state: *Needs you*, *Working*, *Your turn*, *Idle*, *Done*. Each card shows the title, the current tool, output tokens (⚡), sub-agents (👥), and indicators: ⏳ tool running over a minute, 💤 quiet mid-turn, ✗ failed tool calls, ♻ repeating the same call.
 - **Live call**: the session as a call. The lead agent and its sub-agents appear as tiles in a tree, and whoever is talking gets the spotlight. A *shared screen* shows the current tool: terminal output for Bash/PowerShell (with a pass/fail line when the output is from a test run), a diff for Edit/Write, file contents for Read, the todo list for TodoWrite, the URL, status and summary for WebFetch, the links and summary for WebSearch, the action and URL for browser tools (Claude in Chrome, Playwright and similar), and images that tools return or read. See [Shared screen](#shared-screen). File paths in the vault are clickable. Below it, a ticker shows what was said.
 - **Live background output**: when an agent runs a command in the background (or one is moved there after its 2-minute timeout), the shared screen follows the command's output as it is written, showing the last 200 lines, colour codes removed and progress bars collapsed to their latest state. It stops when the command finishes or is stopped, and shows how it ended. See [Background command output](#background-command-output).
+- **Plan**: when a session has a plan from plan mode, a collapsible *Plan* section in the call view shows it as Markdown, with its title, when it was last changed, and whether you approved it. It follows the plan file as Claude revises it. *Save as note* writes it to a vault folder with frontmatter. See [Plans](#plans).
 - **Agent inspector**: click an agent tile's ⓘ button (or double-click the tile) to open a detail panel:
   - its model, start time, duration, output tokens and context use (e.g. 143k of 1M);
   - its **brief** (the task it was given; for the lead, your latest prompt) and its **report** (a sub-agent's final result; for the lead, its last message), both rendered as Markdown in sections you can expand;
@@ -34,6 +35,8 @@ Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project,
 
 **Context gauge:** per-model window overrides, one per line, e.g. `claude-opus-4-5 = 1m` (also `400k` or `400000`). Lines starting with `#` are ignored, and unreadable lines are flagged.
 
+**Plans:** the folder *Save as note* writes to (`Claude plans`; empty means the vault's top folder).
+
 **Text limits:** feed preview length (300) and lines (3), stored message length (2000) and stored tool output length (6000); 0 means no limit.
 
 ## How state is worked out
@@ -49,6 +52,25 @@ Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project,
 - **Test runs**: vitest, jest, pytest, cargo test, go test and mocha are recognised in shell output, including live background output. The line shows failed, passed and skipped counts from the runner's last summary. `go test` without `-v` counts packages.
 - **Web**: only `http` and `https` links are shown, and they open in your browser.
 - **Other tools** show their input as JSON, any image, and their result.
+
+## Plans
+
+Claude Code keeps each plan in a Markdown file in `~/.claude/plans`, named `<words>-of-<session id>.md`, and Claude writes and edits that file during plan mode. The transcript names the file in plan-mode attachments and in `ExitPlanMode`, and holds the plan text there too.
+
+The plugin shows the plan file when there is one, and re-reads it when it changes. It finds the file from the transcript, or by the session id in its name, which also covers plans from early in a very long session. Only Markdown files directly in the plans folder are read, and only for reading. Without a file, the plan text from the transcript is shown.
+
+*Save as note* creates a new note each time (`Title.md`, then `Title 2.md`…) and opens it. The frontmatter works with Bases:
+
+```yaml
+title: "Get the hotkeys into the menu"
+type: claude-plan
+session: "5b91ab46-…"
+date: 2026-12-18
+updated: "2026-12-18T14:03:10.000Z"
+project: "/path/to/project"
+approved: true
+plan-file: "brave-otter-of-5b91ab46-….md"
+```
 
 ## Background command output
 

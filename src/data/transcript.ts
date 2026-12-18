@@ -2,6 +2,7 @@ import { promises as fsp } from "fs";
 import { isMissing } from "./paths";
 import { keepImage, webInfo } from "./toolResults";
 import { testSummary } from "./testSummary";
+import { planFromAttachment, planFromResult, planFromToolUse } from "./plan";
 import { Agent, DEFAULT_TEXT_LIMITS, MAIN_AGENT, SessionModel, TextLimits, TITLE_RANK, TitleSource, ToolCall } from "./types";
 
 /** Keep memory bounded on long sessions. */
@@ -371,6 +372,7 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 			const queued = rec.type === "queue-operation" ? (rec.operation === "enqueue" ? rec.content : undefined) : rec.attachment?.type === "queued_command" ? rec.attachment.prompt : undefined;
 			const notice = taskNotification(queued);
 			if (notice) endTask(model, notice.id, ts(rec), notice.status, notice.summary);
+			if (isMain && rec.type === "attachment") planFromAttachment(model, rec.attachment, ts(rec));
 			return;
 		}
 		case "user":
@@ -418,6 +420,7 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 						const web = webInfo(call.name, extra, block.content);
 						if (web) call.web = web;
 						if (extra) applyTaskResult(model, call, extra, t);
+						if (isMain && call.name === "ExitPlanMode") planFromResult(model, extra, call.isError, t);
 					}
 				}
 			}
@@ -476,6 +479,7 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 			agent.recentToolIds.push(call.id);
 			if (agent.recentToolIds.length > RECENT_TOOLS) agent.recentToolIds.shift();
 			model.tools.set(call.id, call);
+			if (isMain) planFromToolUse(model, call.name, call.input, t);
 			pushEvent(model, { kind: "tool", agentId, ts: t, toolId: call.id });
 		}
 	}
