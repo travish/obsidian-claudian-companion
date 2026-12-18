@@ -194,3 +194,19 @@
 .cc-task-output { max-height: 320px; overflow-y: auto; white-space: pre-wrap; }
 .cc-screen-bg { font-size: var(--font-ui-smaller); padding: 0 var(--size-4-1); border-radius: var(--radius-s); background: var(--background-modifier-hover); color: var(--text-muted); }
 .cc-task-error { color: var(--text-error); }
+
+/* Shared screen: images, web lookups, browser actions, test summaries (#6) */
+.cc-screen-image { display: block; max-width: 100%; max-height: 60vh; object-fit: contain; margin-top: var(--size-4-2); border-radius: var(--radius-s); border: 1px solid var(--background-modifier-border); }
+.cc-test-summary:empty { display: none; }
+.cc-test-summary { margin-bottom: var(--size-4-2); font-weight: var(--font-semibold); }
+.cc-test-summary.is-pass { color: var(--color-green); }
+.cc-test-summary.is-fail { color: var(--color-red); }
+.cc-web-url, .cc-web-query, .cc-browser-action { font-weight: var(--font-semibold); overflow-wrap: anywhere; }
+.cc-browser-action { text-transform: capitalize; }
+.cc-web-prompt { margin-top: var(--size-4-1); font-size: var(--font-ui-smaller); }
+.cc-web-status { margin-top: var(--size-4-1); color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.cc-web-status.is-error { color: var(--text-error); }
+.cc-web-links { margin: var(--size-4-2) 0; padding-left: var(--size-4-5); }
+.cc-web-links li { overflow-wrap: anywhere; }
+.cc-web-text { margin-top: var(--size-4-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.cc-browser-details { margin-top: var(--size-4-1); font-family: var(--font-monospace); font-size: var(--font-ui-smaller); white-space: pre-wrap; overflow-wrap: anywhere; }

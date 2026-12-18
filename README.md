@@ -5,7 +5,7 @@ A companion plugin for [Claudian](https://github.com/YishenTu/claudian) that let
 Claudian runs Claude Code through the Agent SDK, so every chat is written as a normal Claude Code transcript under `~/.claude/projects/<vault-folder>/`. Claudian Companion reads those transcripts (read-only, nothing leaves your machine, no Claude calls) and shows:
 
 - **Sessions board**: every recent session grouped by state: *Needs you*, *Working*, *Your turn*, *Idle*, *Done*. Each card shows the title, the current tool, output tokens (⚡), sub-agents (👥), and indicators: ⏳ tool running over a minute, 💤 quiet mid-turn, ✗ failed tool calls, ♻ repeating the same call.
-- **Live call**: the session as a call. The lead agent and its sub-agents appear as tiles in a tree, and whoever is talking gets the spotlight. A *shared screen* shows the current tool: terminal output for Bash/PowerShell, a diff for Edit/Write, file contents for Read, the todo list for TodoWrite. File paths in the vault are clickable. Below it, a ticker shows what was said.
+- **Live call**: the session as a call. The lead agent and its sub-agents appear as tiles in a tree, and whoever is talking gets the spotlight. A *shared screen* shows the current tool: terminal output for Bash/PowerShell (with a pass/fail line when the output is from a test run), a diff for Edit/Write, file contents for Read, the todo list for TodoWrite, the URL, status and summary for WebFetch, the links and summary for WebSearch, the action and URL for browser tools (Claude in Chrome, Playwright and similar), and images that tools return or read. See [Shared screen](#shared-screen). File paths in the vault are clickable. Below it, a ticker shows what was said.
 - **Live background output**: when an agent runs a command in the background (or one is moved there after its 2-minute timeout), the shared screen follows the command's output as it is written, showing the last 200 lines, colour codes removed and progress bars collapsed to their latest state. It stops when the command finishes or is stopped, and shows how it ended. See [Background command output](#background-command-output).
 - **Agent inspector**: click an agent tile's ⓘ button (or double-click the tile) to open a detail panel:
   - its model, start time, duration, output tokens and context use (e.g. 143k of 1M);
@@ -42,6 +42,13 @@ Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project,
 - **Working**: a tool is running, the model is answering, or there was activity in the last 20s. Live CLI sessions also report `busy` in `~/.claude/sessions/`.
 - **Your turn**: the turn ended recently.
 - **Idle / Done**: quiet for the idle threshold / an hour.
+
+## Shared screen
+
+- **Images**: a Read of an image file in the vault is shown from the vault itself. Other images (screenshots, images outside the vault) come from the tool result in the transcript. PNG, JPEG, GIF and WebP up to about 1.5 MB are shown; SVG never is. Only the newest 4 images per session are kept in memory, since each is often half a megabyte; older calls say so instead.
+- **Test runs**: vitest, jest, pytest, cargo test, go test and mocha are recognised in shell output, including live background output. The line shows failed, passed and skipped counts from the runner's last summary. `go test` without `-v` counts packages.
+- **Web**: only `http` and `https` links are shown, and they open in your browser.
+- **Other tools** show their input as JSON, any image, and their result.
 
 ## Background command output
 

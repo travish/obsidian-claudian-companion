@@ -148,6 +148,11 @@ function keepLastLines(text: string, n: number): string {
 // Colour and cursor codes (CSI sequences) and OSC titles.
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 
+/** Drop terminal colour and cursor codes. */
+export function stripAnsi(s: string): string {
+	return s.replace(ANSI, "");
+}
+
 /**
  * Make terminal output readable: drop colour codes, and for progress bars that redraw a line with
  * `\r`, keep only the last version of each line.

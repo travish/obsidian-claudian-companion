@@ -25,6 +25,13 @@ export function tokens(n: number): string {
 	return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
 }
 
+/** "512 B", "12 KB", "1.4 MB". */
+export function bytes(n: number): string {
+	if (n < 1024) return `${n} B`;
+	if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+	return `${(n / 1024 / 1024).toFixed(1).replace(/\.0$/, "")} MB`;
+}
+
 export function sessionTitle(v: SessionView): string {
 	return v.model.title || v.model.firstPrompt?.split("\n")[0] || v.model.id.slice(0, 8);
 }
