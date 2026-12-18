@@ -1,6 +1,7 @@
 import { App, PluginSettingTab, Setting } from "obsidian";
 import type ClaudianCompanionPlugin from "./main";
 import { parseClock } from "./data/needsYou";
+import { DEFAULT_WINDOW, LARGE_WINDOW, parseOverrides } from "./data/models";
 
 export interface CompanionSettings {
 	claudeDir: string;
@@ -27,6 +28,8 @@ export interface CompanionSettings {
 	/** "HH:MM", local time. */
 	quietStart: string;
 	quietEnd: string;
+	/** Context window overrides, one `model = tokens` per line (see data/models.ts). */
+	contextWindows: string;
 }
 
 type NumericKey = "feedPreviewChars" | "feedPreviewLines" | "storedMessageChars" | "storedResultChars";
@@ -49,6 +52,7 @@ export const DEFAULT_SETTINGS: CompanionSettings = {
 	quietHoursEnabled: false,
 	quietStart: "22:00",
 	quietEnd: "07:00",
+	contextWindows: "",
 };
 
 export class CompanionSettingTab extends PluginSettingTab {
@@ -180,6 +184,33 @@ export class CompanionSettingTab extends PluginSettingTab {
 			.setName("Test notification")
 			.setDesc("Send a sample alert to check how notifications look on this device.")
 			.addButton((b) => b.setButtonText("Send test").onClick(() => this.plugin.sendTestNotification()));
+
+		new Setting(containerEl).setName("Context gauge").setHeading();
+		const ctxSetting = new Setting(containerEl).setName("Context window overrides");
+		const describe = (text: string) => {
+			const bad = parseOverrides(text).badLines;
+			ctxSetting.setDesc(
+				createFragment((f) => {
+					f.appendText(
+						`One model per line as "model = tokens", e.g. "claude-opus-4-5 = 1m". Current models default to ${LARGE_WINDOW / 1_000_000}M tokens, ` +
+							`older and unknown ones to ${DEFAULT_WINDOW / 1_000}k; past that, a 1M window is assumed. Lines starting with # are ignored.`,
+					);
+					if (bad.length) f.createDiv({ cls: "mod-warning", text: `Can't read line ${bad.join(", ")}.` });
+				}),
+			);
+		};
+		describe(this.plugin.settings.contextWindows);
+		ctxSetting.addTextArea((t) => {
+			t.setPlaceholder("claude-opus-4-5 = 1m")
+				.setValue(this.plugin.settings.contextWindows)
+				.onChange(async (v) => {
+					this.plugin.settings.contextWindows = v;
+					describe(v);
+					await this.plugin.saveSettings();
+				});
+			t.inputEl.rows = 3;
+			t.inputEl.setAttr("aria-label", "Context window overrides");
+		});
 
 		new Setting(containerEl).setName("Text limits").setHeading();
 		const num = (name: string, desc: string, key: NumericKey) =>

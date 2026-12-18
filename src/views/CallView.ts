@@ -4,7 +4,8 @@ import { Agent, MAIN_AGENT, STATE_LABEL, SessionEvent, SessionView, ToolCall } f
 import { pendingTools } from "../data/state";
 import { isAgentTool } from "../data/transcript";
 import { duration, hue, relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
-import { CALL_VIEW, renderIndicators, stateBadge } from "./shared";
+import { CALL_VIEW, renderContextGauge, renderIndicators, stateBadge } from "./shared";
+import { contextUsage, overridesFrom } from "../data/models";
 import { AgentInspector } from "./AgentInspector";
 
 const SPEAKING_MS = 8_000;
@@ -114,6 +115,7 @@ export class CallView extends ItemView {
 			app: this.app,
 			component: this,
 			leadName: () => this.plugin.settings.leadName || "Lead",
+			contextOverrides: () => overridesFrom(this.plugin.settings.contextWindows),
 			showTool: (id) => {
 				this.screenToolId = id;
 				this.screenKey = "";
@@ -255,7 +257,8 @@ export class CallView extends ItemView {
 		else status.setText(relTime(a.lastActivity, now));
 		const stats = body.createDiv({ cls: "cc-tile-stats cc-muted" });
 		stats.createSpan({ text: `⚡ ${tokens(a.outputTokens)}` });
-		if (a.contextTokens) stats.createSpan({ text: `ctx ${tokens(a.contextTokens)}` });
+		const ctx = contextUsage(a.contextTokens, a.model, overridesFrom(this.plugin.settings.contextWindows));
+		if (ctx) renderContextGauge(stats, ctx);
 		if (a.model && !a.isMain) stats.createSpan({ text: a.model.replace(/^claude-/, "") });
 
 		const info = tile.createEl("button", {

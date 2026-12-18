@@ -2,12 +2,16 @@ import { App, Component, MarkdownRenderer, setIcon } from "obsidian";
 import { agentDetails } from "../data/agentInfo";
 import { SessionModel } from "../data/types";
 import { duration, tokens, toolSummary } from "../ui/format";
+import { contextUsage } from "../data/models";
+import { contextLabel, renderContextGauge } from "./shared";
 
 export interface InspectorHost {
 	app: App;
 	/** Owner for rendered Markdown (child components are cleaned up with it). */
 	component: Component;
 	leadName(): string;
+	/** Per-model context window overrides from settings. */
+	contextOverrides(): Map<string, number>;
 	/** Show a tool call on the shared screen. */
 	showTool(toolId: string): void;
 	close(): void;
@@ -57,7 +61,7 @@ export class AgentInspector {
 		// Everything displayed except the ticking duration (updated in place below).
 		const key = [
 			model.id, a.id, a.name, a.type, a.model, a.finished, a.outputTokens, a.contextTokens, a.failedTools, d.startedAt,
-			d.running, d.running ? "" : d.durationMs, spawn?.end, hash(d.brief), hash(d.report), this.host.leadName(),
+			d.running, d.running ? "" : d.durationMs, spawn?.end, hash(d.brief), hash(d.report), this.host.leadName(), [...this.host.contextOverrides()].join(";"),
 			d.tools.map((t) => `${t.name}:${t.count}`).join(","),
 			// Recent calls that are still in memory, with their status, so evicted or finished calls update.
 			d.recent.map((c) => `${c.id}:${c.end ?? ""}:${c.isError ? 1 : 0}`).join(","),
@@ -92,7 +96,12 @@ export class AgentInspector {
 		stat("Started", d.startedAt ? new Date(d.startedAt).toLocaleTimeString() : "—");
 		this.durationEl = stat(d.running ? "Running for" : "Duration", d.durationMs !== undefined ? duration(d.durationMs) : "—");
 		stat("Output tokens", tokens(a.outputTokens));
-		stat("Context", a.contextTokens ? tokens(a.contextTokens) : "—");
+		const ctx = contextUsage(a.contextTokens, a.model, this.host.contextOverrides());
+		const ctxEl = stat("Context", ctx ? `${tokens(ctx.tokens)} of ${tokens(ctx.window)}` : "—");
+		if (ctx) {
+			ctxEl.setAttr("aria-label", contextLabel(ctx));
+			renderContextGauge(ctxEl.createDiv(), ctx);
+		}
 
 		this.section("brief", d.briefLabel, d.brief, a.isMain ? "No prompt yet." : "No brief recorded.");
 		this.section("report", d.reportLabel, d.report, a.isMain ? "Nothing said yet." : d.running ? "Still working…" : "No report recorded.");
