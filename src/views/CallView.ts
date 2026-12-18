@@ -297,8 +297,11 @@ export class CallView extends ItemView {
 	private taskLive(v: SessionView, task: BackgroundTask, now: number): boolean {
 		if (task.end !== undefined) return false;
 		if (v.live || v.state === "working" || v.state === "needs-you" || v.state === "waiting") return true;
-		const mtime = this.tails.get(task.id)?.mtimeMs;
-		return !mtime || now - mtime < 10 * 60_000;
+		const tail = this.tails.get(task.id);
+		if (!tail?.attempted) return true; // not read yet: no evidence either way
+		// No file timestamp (e.g. the file is gone): measure from the start instead.
+		const last = tail.mtimeMs || task.start;
+		return now - last < 10 * 60_000;
 	}
 
 	private tailFor(task: BackgroundTask): OutputTail {
@@ -313,19 +316,25 @@ export class CallView extends ItemView {
 			if (this.finalRead.has(task.id)) return;
 			this.finalRead.add(task.id);
 		}
-		void tail.read().then((changed) => {
-			if (changed && this.current()?.model.id === v.model.id) this.showTail(tail);
-		});
+		// The final read must not reuse a read that started before the last output was written.
+		void tail.read(!running).then(() => this.showTail(tail));
 	}
 
-	/** Put the tail's text into the shared screen's output area, keeping it scrolled to the end. */
+	/**
+	 * Put the tail's text into the shared screen's output area, keeping it scrolled to the end.
+	 * Only applies if the screen still shows this tail's command (a read may finish after a switch).
+	 */
 	private showTail(tail: OutputTail, force = false) {
 		const out = this.els.screen.querySelector<HTMLElement>(".cc-task-output");
-		if (!out || (!force && out.dataset.version === String(tail.version))) return;
+		if (!out || out.dataset.path !== tail.path) return;
+		const shown = `${tail.version}:${tail.error ?? ""}`;
+		if (!force && out.dataset.shown === shown) return;
 		const atEnd = out.scrollHeight - out.scrollTop - out.clientHeight < 8;
-		out.dataset.version = String(tail.version);
-		out.setText(tail.text || (tail.error ? `Can't read the output: ${tail.error}` : tail.version ? "(no output yet)" : "Reading output…"));
-		out.toggleClass("cc-muted", !tail.text);
+		out.dataset.shown = shown;
+		out.empty();
+		if (tail.text) out.appendText(tail.text);
+		else out.createSpan({ cls: "cc-muted", text: tail.error ? "" : tail.attempted ? "(no output yet)" : "Reading output…" });
+		if (tail.error) out.createDiv({ cls: "cc-task-error", text: `Can't read the output: ${tail.error}` });
 		if (atEnd || force) out.scrollTop = out.scrollHeight;
 	}
 
@@ -399,6 +408,8 @@ export class CallView extends ItemView {
 			};
 		}
 		renderToolBody(screen.createDiv({ cls: "cc-screen-body" + (call.isError ? " is-error" : "") }), call, (p) => this.fileLink(p), task ? { running: taskRunning } : undefined);
+		const outEl = screen.querySelector<HTMLElement>(".cc-task-output");
+		if (outEl && task) outEl.dataset.path = task.outputPath;
 		if (tail) this.showTail(tail, true);
 	}
 

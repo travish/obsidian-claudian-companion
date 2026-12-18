@@ -21,6 +21,8 @@ export class OutputTail {
 	mtimeMs = 0;
 	/** Set when the last read failed for a reason other than the file being missing. */
 	error?: string;
+	/** True once a read has been attempted, whatever its outcome. */
+	attempted = false;
 
 	private offset = -1;
 	private size = -1;
@@ -34,14 +36,25 @@ export class OutputTail {
 		private readonly firstBytes = OUTPUT_TAIL_BYTES,
 	) {}
 
-	/** Read anything new. Resolves to whether `text` changed. Concurrent calls share one read. */
-	read(): Promise<boolean> {
-		this.reading ??= this.readOnce().finally(() => (this.reading = undefined));
-		return this.reading;
+	/**
+	 * Read anything new. Resolves to whether `text` changed. Concurrent calls share one read, except
+	 * with `fresh`, which reads again after any read in progress (that one may have taken the file
+	 * size before the last output was written).
+	 */
+	read(fresh = false): Promise<boolean> {
+		if (this.reading && !fresh) return this.reading;
+		const before = this.reading ?? Promise.resolve(false);
+		const p: Promise<boolean> = before.catch(() => false).then(async (earlier) => (await this.readOnce()) || earlier);
+		this.reading = p;
+		void p.finally(() => {
+			if (this.reading === p) this.reading = undefined;
+		});
+		return p;
 	}
 
 	private async readOnce(): Promise<boolean> {
 		let fh;
+		this.attempted = true;
 		try {
 			const st = await fsp.stat(this.path);
 			if (!st.isFile()) {
@@ -51,7 +64,9 @@ export class OutputTail {
 			this.error = undefined;
 			if (st.size === this.size && st.mtimeMs === this.mtimeMs) return false;
 			let skipFirstLine = false;
+			let reset = false;
 			if (this.offset < 0 || st.size < this.offset) {
+				reset = true;
 				// First read, or the file was truncated or replaced: start near its end.
 				this.offset = Math.max(0, st.size - this.firstBytes);
 				skipFirstLine = this.offset > 0;
@@ -73,8 +88,11 @@ export class OutputTail {
 				const nl = chunk.indexOf("\n");
 				chunk = nl >= 0 ? chunk.slice(nl + 1) : "";
 			}
-			if (!chunk && this.version > 0) return false;
-			this.raw = keepLastLines(this.raw + chunk, this.maxLines);
+			// A reset (e.g. truncated to empty) must update the text even without new output.
+			if (!chunk && !reset && this.version > 0) return false;
+			// Keep the buffer bounded: whole lines, redraws compacted, and a cap for one huge line.
+			this.raw = compactRedraws(keepLastLines(this.raw + chunk, this.maxLines));
+			if (this.raw.length > MAX_RAW_CHARS) this.raw = this.raw.slice(-MAX_RAW_CHARS);
 			const text = cleanOutput(this.raw, this.maxLines);
 			if (text === this.text && this.version > 0) return false;
 			this.text = text;
@@ -88,6 +106,29 @@ export class OutputTail {
 			await fh?.close().catch(() => undefined);
 		}
 	}
+}
+
+/** Upper bound on retained raw text, for output with no line breaks at all. */
+const MAX_RAW_CHARS = 256 * 1024;
+
+/**
+ * Drop progress-bar redraws that have been overwritten: within each line, keep only the text
+ * after the last `\r` that has something after it. A line still ending in `\r` keeps it, so the
+ * next redraw (or a `\n` making `\r\n`) continues correctly. Escape sequences never contain
+ * `\r`, so a sequence split across reads is left intact.
+ */
+export function compactRedraws(raw: string): string {
+	if (!raw.includes("\r")) return raw;
+	return raw
+		.split("\n")
+		.map((line) => {
+			if (!line.includes("\r")) return line;
+			const endsCR = line.endsWith("\r");
+			const parts = line.split("\r").filter((p) => p !== "");
+			const last = parts[parts.length - 1] ?? "";
+			return endsCR ? last + "\r" : last;
+		})
+		.join("\n");
 }
 
 /** Keep the last `n` lines of raw text (a trailing partial line counts as one). */

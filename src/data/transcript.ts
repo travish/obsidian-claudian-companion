@@ -3,7 +3,7 @@ import { isMissing } from "./paths";
 import { Agent, DEFAULT_TEXT_LIMITS, MAIN_AGENT, SessionModel, TextLimits, TITLE_RANK, TitleSource, ToolCall } from "./types";
 
 /** Keep memory bounded on long sessions. */
-const MAX_EVENTS = 600;
+export const MAX_EVENTS = 600;
 /** Tool calls remembered per agent for the inspector. */
 export const RECENT_TOOLS = 20;
 /** Characters kept of a sub-agent's final report (its spawn call's result), whatever the result limit. */
@@ -289,6 +289,16 @@ function endTask(model: SessionModel, id: string, t: number, status?: string, su
 	task.end = t || task.start;
 	task.status = status;
 	task.summary = summary;
+	// Its call was kept past eviction only while the command ran: drop both if its event is gone.
+	if (!model.events.some((e) => e.toolId === task.toolId)) {
+		model.tools.delete(task.toolId);
+		model.tasks.delete(id);
+	}
+}
+
+function runningTask(model: SessionModel, call: ToolCall): boolean {
+	const task = call.taskId ? model.tasks.get(call.taskId) : undefined;
+	return !!task && task.end === undefined;
 }
 
 /** Parse a `<task-notification>` user record: Claude Code's report that a background task ended. */
@@ -448,8 +458,9 @@ function pushEvent(model: SessionModel, ev: SessionModel["events"][number]) {
 		for (const d of dropped) {
 			if (!d.toolId) continue;
 			const call = model.tools.get(d.toolId);
-			// Keep pending calls and calls that spawned sub-agents.
-			if (call && call.end !== undefined && !isAgentTool(call.name)) model.tools.delete(d.toolId);
+			// Keep pending calls, calls that spawned sub-agents, and calls whose background command still
+			// runs (the shared screen shows its output); endTask removes the latter once it ends.
+			if (call && call.end !== undefined && !isAgentTool(call.name) && !runningTask(model, call)) model.tools.delete(d.toolId);
 		}
 	}
 }

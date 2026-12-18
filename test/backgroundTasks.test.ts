@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { applyRecord, newSession, taskNotification } from "../src/data/transcript";
-import { OutputTail, cleanOutput } from "../src/data/taskOutput";
+import { OutputTail, cleanOutput, compactRedraws } from "../src/data/taskOutput";
+import { MAX_EVENTS } from "../src/data/transcript";
 
 const ts = (s: number) => new Date(Date.UTC(2026, 11, 18, 10, 0, s)).toISOString();
 const use = (id: string, name: string, input: Record<string, unknown>, s = 0) => ({
@@ -149,5 +150,75 @@ describe("cleanOutput", () => {
 	it("drops colour codes and keeps the last redraw of a progress line", () => {
 		expect(cleanOutput("\x1b[32m✓ passed\x1b[0m\r\n 10%\r 50%\r100%\ndone")).toBe("✓ passed\n100%\ndone");
 		expect(cleanOutput("a\nb\nc\nd", 2)).toBe("c\nd");
+	});
+});
+
+describe("review follow-ups", () => {
+	let dir: string;
+	beforeEach(() => (dir = mkdtempSync(join(tmpdir(), "cc-out-"))));
+	afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+	it("clears the text when the file is truncated to empty", async () => {
+		const f = join(dir, "b.output");
+		writeFileSync(f, "old output\n");
+		const t = new OutputTail(f);
+		await t.read();
+		writeFileSync(f, "");
+		expect(await t.read()).toBe(true);
+		expect(t.text).toBe("");
+	});
+
+	it("doesn't keep overwritten progress redraws in its buffer", async () => {
+		const f = join(dir, "b.output");
+		writeFileSync(f, "start\n");
+		const t = new OutputTail(f);
+		await t.read();
+		for (let i = 1; i <= 2000; i++) appendFileSync(f, `\rprogress ${i}/2000`);
+		await t.read();
+		expect(t.text).toBe("start\nprogress 2000/2000");
+		expect((t as unknown as { raw: string }).raw.length).toBeLessThan(100);
+	});
+
+	it("compacts redraws but keeps a trailing \\r for the next one", () => {
+		expect(compactRedraws("a\r10%\r50%")).toBe("50%");
+		expect(compactRedraws("10%\r50%\r")).toBe("50%\r");
+		expect(cleanOutput(compactRedraws("x\r") + "\nnext")).toBe("x\nnext"); // "\r\n" split across reads
+		expect(compactRedraws("\x1b[32mok\x1b[0m\n")).toBe("\x1b[32mok\x1b[0m\n");
+	});
+
+	it("a fresh read runs again after a read in progress", async () => {
+		const f = join(dir, "b.output");
+		writeFileSync(f, "a\n");
+		const t = new OutputTail(f);
+		const spy = vi.spyOn(t as unknown as { readOnce: () => Promise<boolean> }, "readOnce");
+		const first = t.read();
+		expect(t.read()).toBe(first); // shared
+		const fresh = t.read(true);
+		await fresh;
+		expect(spy).toHaveBeenCalledTimes(2);
+	});
+
+	it("marks a read as attempted even when the file is missing", async () => {
+		const t = new OutputTail(join(dir, "gone.output"));
+		expect(t.attempted).toBe(false);
+		await t.read();
+		expect(t.attempted).toBe(true);
+		expect(t.mtimeMs).toBe(0);
+	});
+
+	it("keeps a running background command's call past eviction, and drops it once it ends", () => {
+		const m = newSession("s", "f", "d");
+		applyRecord(m, use("bg", "Bash", { command: "build", run_in_background: true }, 0));
+		applyRecord(m, result("bg", "running", 1, started("b1")));
+		for (let i = 0; i < MAX_EVENTS + 5; i++) {
+			applyRecord(m, use("t" + i, "Read", { file_path: "x" }, 2));
+			applyRecord(m, result("t" + i, "ok", 3));
+		}
+		expect(m.events.some((e) => e.toolId === "bg")).toBe(false);
+		expect(m.tools.has("bg")).toBe(true);
+		expect(m.tools.has("t0")).toBe(false); // ordinary calls are still evicted
+		applyRecord(m, notice("b1", "completed", 10));
+		expect(m.tools.has("bg")).toBe(false);
+		expect(m.tasks.has("b1")).toBe(false);
 	});
 });
