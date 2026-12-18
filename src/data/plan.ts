@@ -21,8 +21,10 @@ export function inClaudePlans(path: unknown): path is string {
 	return typeof path === "string" && /[\\/]\.claude[^\\/]*[\\/]plans[\\/][^\\/]+\.md$/i.test(path);
 }
 
+/** Same file path: separators either way; case ignored only where the system ignores it (Windows). */
 function samePath(a: string, b: string): boolean {
-	return a.replace(/\\/g, "/").toLowerCase() === b.replace(/\\/g, "/").toLowerCase();
+	const norm = (p: string) => (process.platform === "win32" ? p.replace(/\\/g, "/").toLowerCase() : p);
+	return norm(a) === norm(b);
 }
 
 function str(v: unknown): string | undefined {
@@ -99,14 +101,22 @@ export function planTitle(text: string, fallback: string): string {
 
 /** A file name Obsidian accepts on every system: no path, link or reserved characters. */
 export function safeFileName(name: string, max = 80): string {
-	const clean = name
+	let clean = name
 		.replace(/[\\/:*?"<>|#^[\]\u0000-\u001f]/g, " ")
 		.replace(/\s+/g, " ")
 		.trim()
 		.replace(/^\.+/, "")
 		.slice(0, max)
-		.trim();
+		// Windows drops trailing dots and spaces.
+		.replace(/[. ]+$/, "");
+	// Windows reserves device names, also with an extension ("AUX", "nul.md").
+	if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(clean)) clean = `Plan ${clean}`;
 	return clean || "Plan";
+}
+
+/** Paths already used in a folder listing (files and folders), lowercased: either kind blocks a new note's name. */
+export function occupiedPaths(listed: { files: string[]; folders: string[] }): Set<string> {
+	return new Set([...listed.files, ...listed.folders].map((p) => p.toLowerCase()));
 }
 
 /** `folder/name.md`, or `folder/name 2.md`… when taken. */
@@ -213,11 +223,9 @@ export class PlanFile {
 					if (opened.ino !== st.ino || opened.dev !== st.dev) throw new Error("the file changed while it was opened");
 					const buf = Buffer.alloc(Math.min(st.size, PLAN_CHARS * 4));
 					const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
-					const text = buf.subarray(0, bytesRead).toString("utf8");
-					if (text !== this.text) {
-						this.text = text;
-						this.version++;
-					}
+					// A rewrite with the same text still counts: its time is shown and saved.
+					this.text = buf.subarray(0, bytesRead).toString("utf8");
+					this.version++;
 				} finally {
 					await fh.close();
 				}
@@ -273,7 +281,8 @@ export async function refreshPlanFile(st: PlanLookup, dir: string, sessionId: st
 		await f.read();
 		return f.text !== undefined ? f : undefined;
 	};
-	const namedPath = named && isInside(dir, named) ? named : undefined;
+	// Read the cleaned-up path that was checked: the raw one may go through a link and back with "..".
+	const namedPath = named && isInside(dir, named) ? resolve(named) : undefined;
 	let pick = namedPath ? await read(namedPath) : undefined;
 	if (!pick) {
 		if (now - st.searchedAt >= searchMs) {

@@ -1,6 +1,6 @@
 import { Component, ItemView, MarkdownRenderer, Notice, TFile, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
 import { join } from "path";
-import { PlanLookup, newPlanLookup, planNote, planTitle, planViewKey, refreshPlanFile, safeFileName, uniqueNotePath } from "../data/plan";
+import { PlanLookup, newPlanLookup, occupiedPaths, planNote, planTitle, planViewKey, refreshPlanFile, safeFileName, uniqueNotePath } from "../data/plan";
 import type { SessionModel } from "../data/types";
 import type ClaudianCompanionPlugin from "../main";
 import { Agent, BackgroundTask, MAIN_AGENT, STATE_LABEL, SessionEvent, SessionView, ToolCall } from "../data/types";
@@ -582,7 +582,9 @@ export class CallView extends ItemView {
 		}
 		const save = head.createEl("button", { cls: "cc-plan-save", text: "Save as note" });
 		save.disabled = this.savingPlan;
-		save.onclick = () => void this.savePlan(v.model, text, title, updated, fromFile ? file!.path : plan?.path);
+		// Everything saved is taken now, with the text: a poll during the save mustn't mix in a newer state.
+		const approved = plan?.approved;
+		save.onclick = () => void this.savePlan(v.model, text, title, updated, approved, fromFile ? file!.path : plan?.path);
 		if (refocus) el.querySelector<HTMLElement>(refocus)?.focus();
 		if (!this.planOpen) return;
 		const body = el.createDiv({ cls: "cc-plan-body markdown-rendered" });
@@ -591,10 +593,12 @@ export class CallView extends ItemView {
 	}
 
 	/** Write the plan to a new note in the plan folder and open it. */
-	private async savePlan(model: SessionModel, text: string, title: string, updated: number, planFile?: string) {
+	private async savePlan(model: SessionModel, text: string, title: string, updated: number, approved: boolean | undefined, planFile?: string) {
 		// Two saves at once could both pick the same free name.
 		if (this.savingPlan) return;
 		this.savingPlan = true;
+		const sessionId = model.id;
+		const project = model.cwd;
 		const setDisabled = (on: boolean) => {
 			const btn = this.els.plan.querySelector<HTMLButtonElement>(".cc-plan-save");
 			if (btn) btn.disabled = on;
@@ -605,15 +609,14 @@ export class CallView extends ItemView {
 			const adapter = this.app.vault.adapter;
 			if (folder && !(await adapter.exists(folder))) await this.app.vault.createFolder(folder);
 			// Ask the disk, not the vault index: it also sees hidden folders, and names that differ only in case.
-			const listed = await adapter.list(folder || "/");
-			const taken = new Set(listed.files.map((f) => f.toLowerCase()));
+			const taken = occupiedPaths(await adapter.list(folder || "/"));
 			const path = uniqueNotePath(folder, safeFileName(title), (p) => taken.has(p.toLowerCase()));
 			const note = planNote(text, {
 				title,
-				sessionId: model.id,
+				sessionId,
 				updated: updated || Date.now(),
-				project: model.cwd,
-				approved: model.plan?.approved,
+				project,
+				approved,
 				planFile,
 			});
 			const file = await this.app.vault.create(path, note);

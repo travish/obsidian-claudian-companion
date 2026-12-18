@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { promises as fsp, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
-import { join } from "path";
+import { promises as fsp, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "fs";
+import { join, sep } from "path";
 import { tmpdir } from "os";
 import { applyRecord, newSession } from "../src/data/transcript";
-import { PlanFile, findPlanFile, planNote } from "../src/data/plan";
+import { PlanFile, findPlanFile, newPlanLookup, occupiedPaths, planNote, refreshPlanFile, safeFileName, uniqueNotePath } from "../src/data/plan";
 
 // Review follow-ups for #42 that use only the original API (they ran against the old code too).
 const ts = (s: number) => new Date(Date.UTC(2026, 11, 18, 10, 0, s)).toISOString();
@@ -127,5 +127,66 @@ describe("plan files and links", () => {
 		} finally {
 			rmSync(outside, { force: true });
 		}
+	});
+});
+
+describe("plan review follow-ups, round 2", () => {
+	let dir: string;
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "occ-planr2-"));
+	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("reads the cleaned-up path it checked, not the transcript's spelling", async () => {
+		writeFileSync(join(dir, "a-of-s1.md"), "# A");
+		const st = newPlanLookup();
+		// Spelled by hand: join() would already remove the "..".
+		const raw = [dir, "sub", "..", "a-of-s1.md"].join(sep);
+		await refreshPlanFile(st, dir, "s1", raw, 0, 10_000);
+		expect(st.file?.path).toBe(join(dir, "a-of-s1.md"));
+	});
+
+	it("tells apart paths that differ only in case where the system does", () => {
+		const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+		Object.defineProperty(process, "platform", { value: "linux" });
+		try {
+			const m = newSession("s1", "f", "d");
+			applyRecord(m, use("p1", "ExitPlanMode", { plan: "# Upper", planFilePath: "/home/me/.claude/plans/A.md" }, 1));
+			applyRecord(m, attachment({ type: "plan_mode_exit", planFilePath: "/home/me/.claude/plans/a.md" }, 2));
+			expect(m.plan).toEqual({ path: "/home/me/.claude/plans/a.md", t: Date.parse(ts(2)) });
+		} finally {
+			Object.defineProperty(process, "platform", platform);
+		}
+	});
+
+	it("keeps Windows' reserved device names out of note names", () => {
+		for (const name of ["AUX", "con", "Nul.md", "COM1", "lpt9", "PRN. ", "trailing dots..."]) {
+			const safe = safeFileName(name);
+			expect(safe, name).not.toMatch(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i);
+			expect(safe, name).not.toMatch(/[. ]$/);
+		}
+		expect(safeFileName("AUX")).toBe("Plan AUX");
+		expect(safeFileName("Auxiliary plan")).toBe("Auxiliary plan");
+	});
+
+	it("notices a rewrite with the same text (a new modified time)", async () => {
+		const path = join(dir, "a-of-s1.md");
+		writeFileSync(path, "# Same");
+		utimesSync(path, 1000, 1000);
+		const f = new PlanFile(path);
+		await f.read();
+		const v = f.version;
+		utimesSync(path, 2000, 2000);
+		expect(await f.read()).toBe(true);
+		expect(f.version).toBeGreaterThan(v);
+		expect(f.mtimeMs).toBe(2_000_000);
+	});
+
+	it("counts folders as taken names", () => {
+		const taken = occupiedPaths({ files: ["Claude plans/Other.md"], folders: ["Claude plans/Title.md"] });
+		expect(uniqueNotePath("Claude plans", "Title", (p) => taken.has(p.toLowerCase()))).toBe("Claude plans/Title 2.md");
 	});
 });
