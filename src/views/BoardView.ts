@@ -90,6 +90,7 @@ export class BoardView extends ItemView {
 		if (this.plugin.settings.allProjects && v.model.cwd) meta.createSpan({ cls: "cc-muted", text: v.model.cwd });
 		renderIndicators(meta, v.indicators, now);
 
+		if (v.state === "needs-you" && v.reason) card.createDiv({ cls: "cc-card-reason", text: v.reason });
 		if (v.currentTool && v.state !== "done") {
 			const t = v.currentTool;
 			card.createDiv({

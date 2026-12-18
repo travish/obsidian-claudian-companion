@@ -2,7 +2,7 @@ import { Events } from "obsidian";
 import { join } from "path";
 import { JsonlTail, applyRecord, linkSubagent, newSession, registerSubagent, SubagentMeta } from "./transcript";
 import { agentIdFromFile, encodeProjectDir, listDirs, listFiles, readJson, resolveClaudeDir, sessionIdFromFile } from "./paths";
-import { classify, currentTool, indicators, ClassifyOptions } from "./state";
+import { classifyWithReason, currentTool, indicators, ClassifyOptions } from "./state";
 import { LiveStatus, SessionModel, SessionView, STATE_ORDER, TextLimits } from "./types";
 
 export interface StoreOptions {
@@ -197,10 +197,12 @@ export class SessionStore extends Events {
 			.map((t) => {
 				const live = this.live.get(t.model.id);
 				if (live?.name && !t.model.title) t.model.title = live.name;
+				const { state, reason } = classifyWithReason(t.model, now, live, opts);
 				return {
 					model: t.model,
 					live,
-					state: classify(t.model, now, live, opts),
+					state,
+					reason,
 					indicators: indicators(t.model, now, opts),
 					currentTool: currentTool(t.model),
 				};
