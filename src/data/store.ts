@@ -103,7 +103,11 @@ export class SessionStore extends Events {
 			// Log once per distinct error, not every poll, if a folder stays unreadable.
 			if (String(e) !== this.lastError) console.error("[claudian-companion] poll failed", e);
 			this.lastError = String(e);
-			// Listeners must not treat this as an (empty) snapshot; see NeedsYouTracker.pollFailed().
+			// Records read before the failure are already applied to the session models (they are
+			// real transcript data), so re-derive state, reasons and current tools from them. Otherwise
+			// the published views would pair new tool results with the previous poll's state.
+			this.recompute();
+			// Listeners must still not treat this as a confirmed snapshot; see NeedsYouTracker.pollFailed().
 			this.trigger("poll-failed", e);
 		} finally {
 			this.polling = false;

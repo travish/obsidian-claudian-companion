@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { promises as fsp, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
+import { promises as fsp, appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 
@@ -49,6 +49,41 @@ describe("SessionStore", () => {
 		const agent = store.get("s1")?.model.agents.get("agent-a");
 		expect(agent?.name).toBe("Find tests");
 		expect(agent?.type).toBe("Explore");
+	});
+});
+
+describe("SessionStore after a failed poll", () => {
+	it("derives state from the same data it shows, not from the previous poll", async () => {
+		const proj = join(root, "projects", "C--vault");
+		const subs = join(proj, "s1", "subagents");
+		mkdirSync(subs, { recursive: true });
+		const main = join(proj, "s1.jsonl");
+		writeFileSync(main, rec({ type: "user", message: { content: "go" } }) +
+			rec({ type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: {} }], stop_reason: "tool_use" } }));
+		writeFileSync(join(subs, "agent-a.jsonl"), rec({ type: "assistant", message: { id: "m", content: [{ type: "text", text: "hi" }] } }));
+		writeFileSync(join(subs, "agent-a.meta.json"), "{}");
+
+		const store = new SessionStore({
+			claudeDir: root, vaultPath: "C:\\vault", allProjects: false, pollMs: 1000, idleMinutes: 3, lookbackHours: 24, leadName: "Lead",
+			limits: { messageChars: 2000, resultChars: 6000 },
+		});
+		await store.poll();
+		expect(store.get("s1")?.state).toBe("needs-you");
+
+		// The question is answered (main transcript), then reading the sub-agent's metadata fails.
+		appendFileSync(main, rec({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "q", content: "yes" }] } }));
+		appendFileSync(join(subs, "agent-a.jsonl"), rec({ type: "assistant", message: { id: "m2", content: [{ type: "text", text: "more" }] } }));
+		const realRead = fsp.readFile.bind(fsp);
+		vi.spyOn(fsp, "readFile").mockImplementation(((p: string, ...a: unknown[]) =>
+			String(p).endsWith(".meta.json") ? Promise.reject(eacces()) : (realRead as any)(p, ...a)) as any);
+		await store.poll();
+
+		const v = store.get("s1")!;
+		expect(store.lastError).toContain("EACCES");
+		expect(v.model.tools.get("q")?.end).toBeDefined();
+		// Not the stale needs-you state and reason from before the answer.
+		expect(v.state).not.toBe("needs-you");
+		expect(v.reason).toBeUndefined();
 	});
 });
 
