@@ -105,3 +105,22 @@ describe("agentDetails without the spawn call in memory", () => {
 		expect(agentDetails(m, "agent-z", sec(2))!.report).toBeUndefined();
 	});
 });
+
+describe("replayed records", () => {
+	it("keep a call's result and count a failure once when tool_use and tool_result are replayed", () => {
+		const m = newSession("s", "f", "d");
+		applyRecord(m, use("b1", "Bash", 1, { command: "npm test" }));
+		applyRecord(m, result("b1", 2, "1 failed", true));
+		// The same two records again, e.g. after the transcript was re-read from the start.
+		applyRecord(m, use("b1", "Bash", 1, { command: "npm test" }));
+		applyRecord(m, result("b1", 2, "1 failed", true));
+		const call = m.tools.get("b1")!;
+		expect(call.end).toBe(sec(2));
+		expect(call.result).toBe("1 failed");
+		const d = agentDetails(m, "main", sec(3))!;
+		expect(d.failedTools).toBe(1);
+		expect(d.totalTools).toBe(1);
+		expect(d.recent).toHaveLength(1);
+		expect(m.events.filter((e) => e.toolId === "b1")).toHaveLength(1);
+	});
+});

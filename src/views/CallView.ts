@@ -72,6 +72,15 @@ export class CallView extends ItemView {
 		this.screenKey = "";
 	}
 
+	/** Apply a focus change without rebuilding the stage: tile highlight and the shared screen only. */
+	private refreshFocus() {
+		for (const el of Array.from(this.els.stage.querySelectorAll<HTMLElement>(".cc-tile"))) {
+			el.toggleClass("is-focused", el.dataset.agentId === this.focusAgent);
+		}
+		const v = this.current();
+		if (v) this.renderScreen(v, Date.now());
+	}
+
 	/** Open the inspector for an agent (from a tile's info button or a double-click). */
 	inspect(agentId: string | undefined) {
 		this.inspectAgent = agentId;
@@ -201,11 +210,14 @@ export class CallView extends ItemView {
 		});
 		tile.style.setProperty("--cc-depth", String(depth));
 		tile.style.setProperty("--cc-hue", String(hue(a.isMain ? v.model.id : a.id)));
+		tile.dataset.agentId = a.id;
 		tile.onclick = () => {
 			this.focusAgent = this.focusAgent === a.id ? undefined : a.id;
 			this.screenToolId = undefined;
 			this.screenKey = "";
-			this.render();
+			// Update in place rather than re-rendering the stage: replacing the tile between the two
+			// clicks of a double-click would stop the browser from firing dblclick on it.
+			this.refreshFocus();
 		};
 		// Double-click (or the info button) opens the inspector; a single click still focuses the screen.
 		tile.ondblclick = (ev) => {

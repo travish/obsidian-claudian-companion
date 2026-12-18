@@ -255,11 +255,12 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 				input: (block.input ?? {}) as Record<string, unknown>,
 				start: t,
 			};
-			if (!model.tools.has(call.id)) {
-				agent.toolCounts[call.name] = (agent.toolCounts[call.name] ?? 0) + 1;
-				agent.recentToolIds.push(call.id);
-				if (agent.recentToolIds.length > RECENT_TOOLS) agent.recentToolIds.shift();
-			}
+			// A replayed record (e.g. a transcript re-read after truncation) must not replace the
+			// existing call: that would drop its result and let a replayed failure count twice.
+			if (model.tools.has(call.id)) continue;
+			agent.toolCounts[call.name] = (agent.toolCounts[call.name] ?? 0) + 1;
+			agent.recentToolIds.push(call.id);
+			if (agent.recentToolIds.length > RECENT_TOOLS) agent.recentToolIds.shift();
 			model.tools.set(call.id, call);
 			pushEvent(model, { kind: "tool", agentId, ts: t, toolId: call.id });
 		}

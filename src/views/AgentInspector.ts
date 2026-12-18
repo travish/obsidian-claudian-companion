@@ -41,8 +41,14 @@ export class AgentInspector {
 		if (!d) return this.clear();
 		const a = d.agent;
 		const spawn = a.spawnToolUseId ? model.tools.get(a.spawnToolUseId) : undefined;
-		const key = [model.id, a.id, a.lastActivity, a.finished, a.outputTokens, a.failedTools, a.recentToolIds.length,
-			a.recentToolIds[a.recentToolIds.length - 1], spawn?.end, d.brief?.length, d.report?.length, this.host.leadName()].join("|");
+		// Everything displayed except the ticking duration (updated in place below).
+		const key = [
+			model.id, a.id, a.name, a.type, a.model, a.finished, a.outputTokens, a.contextTokens, a.failedTools, d.startedAt,
+			d.running ? "" : d.durationMs, spawn?.end, d.brief?.length, d.report?.length, this.host.leadName(),
+			d.tools.map((t) => `${t.name}:${t.count}`).join(","),
+			// Recent calls that are still in memory, with their status, so evicted or finished calls update.
+			d.recent.map((c) => `${c.id}:${c.end ?? ""}:${c.isError ? 1 : 0}`).join(","),
+		].join("|");
 		// Rebuild only when something changed, so open sections, scroll and text selection survive polling.
 		if (key === this.key) {
 			if (d.running && this.durationEl && d.durationMs !== undefined) this.durationEl.setText(duration(d.durationMs));
@@ -92,12 +98,15 @@ export class AgentInspector {
 			recentEl.createDiv({ cls: "cc-inspector-label", text: "Recent tool calls" });
 			const list = recentEl.createDiv({ cls: "cc-inspector-recent" });
 			for (const c of d.recent) {
+				const status = c.isError ? "failed" : c.end === undefined ? "running" : "done";
+				const summary = toolSummary(c.name, c.input);
 				const row = list.createEl("button", {
 					cls: "cc-recent-call" + (c.isError ? " is-error" : c.end === undefined ? " is-running" : ""),
-					attr: { "aria-label": "Show on the shared screen" },
+					// Distinct accessible name per call: what it is, its status, and what clicking does.
+					attr: { "aria-label": `${summary}, ${status}${c.end !== undefined ? `, ${duration(c.end - c.start)}` : ""}. Show on the shared screen` },
 				});
 				row.createSpan({ cls: "cc-recent-icon", text: c.isError ? "✗" : c.end === undefined ? "⏳" : "✓" });
-				row.createSpan({ cls: "cc-recent-text", text: toolSummary(c.name, c.input) });
+				row.createSpan({ cls: "cc-recent-text", text: summary });
 				if (c.end !== undefined) row.createSpan({ cls: "cc-muted", text: duration(c.end - c.start) });
 				row.onclick = () => this.host.showTool(c.id);
 			}
