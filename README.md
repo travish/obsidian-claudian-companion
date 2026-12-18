@@ -6,6 +6,7 @@ Claudian runs Claude Code through the Agent SDK, so every chat is written as a n
 
 - **Sessions board**: every recent session grouped by state: *Needs you*, *Working*, *Your turn*, *Idle*, *Done*. Each card shows the title, the current tool, output tokens (⚡), sub-agents (👥), and indicators: ⏳ tool running over a minute, 💤 quiet mid-turn, ✗ failed tool calls, ♻ repeating the same call.
 - **Live call**: the session as a call. The lead agent and its sub-agents appear as tiles in a tree, and whoever is talking gets the spotlight. A *shared screen* shows the current tool: terminal output for Bash/PowerShell, a diff for Edit/Write, file contents for Read, the todo list for TodoWrite. File paths in the vault are clickable. Below it, a ticker shows what was said.
+- **Live background output**: when an agent runs a command in the background (or one is moved there after its 2-minute timeout), the shared screen follows the command's output as it is written, showing the last 200 lines, colour codes removed and progress bars collapsed to their latest state. It stops when the command finishes or is stopped, and shows how it ended. See [Background command output](#background-command-output).
 - **Agent inspector**: click an agent tile's ⓘ button (or double-click the tile) to open a detail panel:
   - its model, start time, duration, output tokens and context use (e.g. 143k of 1M);
   - its **brief** (the task it was given; for the lead, your latest prompt) and its **report** (a sub-agent's final result; for the lead, its last message), both rendered as Markdown in sections you can expand;
@@ -41,6 +42,14 @@ Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project,
 - **Working**: a tool is running, the model is answering, or there was activity in the last 20s. Live CLI sessions also report `busy` in `~/.claude/sessions/`.
 - **Your turn**: the turn ended recently.
 - **Idle / Done**: quiet for the idle threshold / an hour.
+
+## Background command output
+
+Claude Code doesn't put a background command's output in the transcript. It writes it to a file and records that file in the transcript: in the tool result's `backgroundOutputPath` (with `backgroundTaskId`), when the command starts. The end is recorded as a `<task-notification>` with its status. It appears in a user record when the agent is idle, and in a `queue-operation` record (then an `attachment`) when the agent is busy. A command stopped by the agent shows up as a `TaskStop` call.
+
+The plugin uses the recorded path, so it doesn't depend on where Claude Code keeps these files. On Windows they are in `%TEMP%\claude\<project hash>\<session id>\tasks\<task id>.output`. On macOS and Linux they are in Claude Code's temporary folder; this hasn't been checked on those systems.
+
+The plugin only ever opens these files for reading. It reads only what was added since the last read, and the file's end on first sight. If a file is gone or can't be read, the screen says so and nothing else is affected. If a session's Claude Code process has gone and a command's output hasn't changed for 10 minutes, the command is no longer shown as running.
 
 ## Development
 

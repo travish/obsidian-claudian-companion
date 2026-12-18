@@ -189,3 +189,8 @@
 .cc-ctx-danger .cc-ctx-fill { background: var(--color-red); }
 .cc-inspector-stat .cc-ctx-bar { width: 100%; }
 .cc-inspector-stat .cc-ctx { display: flex; }
+
+/* Background command output (#5) */
+.cc-task-output { max-height: 320px; overflow-y: auto; white-space: pre-wrap; }
+.cc-screen-bg { font-size: var(--font-ui-smaller); padding: 0 var(--size-4-1); border-radius: var(--radius-s); background: var(--background-modifier-hover); color: var(--text-muted); }
+.cc-task-error { color: var(--text-error); }
