@@ -1,5 +1,7 @@
 import { promises as fsp } from "fs";
 import { isMissing } from "./paths";
+import { keepImage, webInfo } from "./toolResults";
+import { testSummary } from "./testSummary";
 import { Agent, DEFAULT_TEXT_LIMITS, MAIN_AGENT, SessionModel, TextLimits, TITLE_RANK, TitleSource, ToolCall } from "./types";
 
 /** Keep memory bounded on long sessions. */
@@ -196,6 +198,7 @@ export function newSession(id: string, file: string, projectDir: string, limits:
 		seenToolIds: new Set(),
 		tasks: new Map(),
 		pendingTaskEnds: new Map(),
+		imageToolIds: [],
 	};
 }
 
@@ -405,9 +408,15 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 						call.isError = !!block.is_error;
 						// A spawn call's result is the sub-agent's final report: keep far more of it.
 						const limit = isAgentTool(call.name) ? REPORT_CHARS : model.limits.resultChars;
-						call.result = clip(resultText(block.content), limit);
+						const text = resultText(block.content);
+						call.result = clip(text, limit);
+						// Runners print their summary last, which clipping can cut: look at the whole output.
+						if (isShellTool(call.name)) call.tests = testSummary(text);
 						const owner = model.agents.get(call.agentId);
 						if (owner && firstResult && call.isError) owner.failedTools++;
+						keepImage(model, call, block.content);
+						const web = webInfo(call.name, extra, block.content);
+						if (web) call.web = web;
 						if (extra) applyTaskResult(model, call, extra, t);
 					}
 				}
@@ -491,6 +500,10 @@ function pushEvent(model: SessionModel, ev: SessionModel["events"][number]) {
 			}
 		}
 	}
+}
+
+export function isShellTool(name: string): boolean {
+	return name === "Bash" || name === "PowerShell";
 }
 
 export function isAgentTool(name: string): boolean {
