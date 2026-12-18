@@ -37,6 +37,25 @@ export interface ToolCall {
 	end?: number;
 	result?: string;
 	isError?: boolean;
+	/** Set when the call started a background command (see BackgroundTask). */
+	taskId?: string;
+}
+
+/**
+ * A command Claude Code runs in the background (`run_in_background`, or a foreground command moved
+ * there after its timeout). Its tool call ends at once; the output goes to `outputPath` until a
+ * task notification (or a TaskStop call) reports the end.
+ */
+export interface BackgroundTask {
+	id: string;
+	toolId: string;
+	agentId: string;
+	outputPath: string;
+	start: number;
+	end?: number;
+	/** From the notification: completed, failed, killed…; "stopped" for TaskStop. */
+	status?: string;
+	summary?: string;
 }
 
 export type EventKind = "prompt" | "say" | "tool";
@@ -90,6 +109,8 @@ export interface SessionModel {
 	countedMessages: Set<string>;
 	/** Every tool_use id applied so far, kept even after the call itself is evicted, to ignore replays. */
 	seenToolIds: Set<string>;
+	/** Background commands by task id. */
+	tasks: Map<string, BackgroundTask>;
 }
 
 /** Contents of ~/.claude/sessions/<pid>.json, for live CLI sessions. */

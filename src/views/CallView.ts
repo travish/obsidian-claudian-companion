@@ -1,6 +1,7 @@
 import { ItemView, MarkdownRenderer, WorkspaceLeaf, setIcon } from "obsidian";
 import type ClaudianCompanionPlugin from "../main";
-import { Agent, MAIN_AGENT, STATE_LABEL, SessionEvent, SessionView, ToolCall } from "../data/types";
+import { Agent, BackgroundTask, MAIN_AGENT, STATE_LABEL, SessionEvent, SessionView, ToolCall } from "../data/types";
+import { OutputTail } from "../data/taskOutput";
 import { pendingTools } from "../data/state";
 import { isAgentTool } from "../data/transcript";
 import { duration, hue, relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
@@ -29,6 +30,10 @@ export class CallView extends ItemView {
 	private showFinished = false;
 	private screenKey = "";
 	private tickerKey = "";
+	/** Output readers for background commands, by task id (see #5). */
+	private tails = new Map<string, OutputTail>();
+	/** Task ids whose output was read once more after they ended. */
+	private finalRead = new Set<string>();
 	/** Feed lines the user expanded. Events live as long as the parsed session, so identity is stable. */
 	private expanded = new WeakSet<SessionEvent>();
 	private els!: { header: HTMLElement; stage: HTMLElement; inspector: HTMLElement; screen: HTMLElement; ticker: HTMLElement };
@@ -273,6 +278,67 @@ export class CallView extends ItemView {
 		info.ondblclick = (ev) => ev.stopPropagation();
 	}
 
+	/** The newest background command still running (for the focused agent, if any). */
+	private runningTaskCall(v: SessionView, forAgent: string | undefined, now: number): ToolCall | undefined {
+		let best: BackgroundTask | undefined;
+		for (const t of v.model.tasks.values()) {
+			if (forAgent && t.agentId !== forAgent) continue;
+			if (!this.taskLive(v, t, now) || !v.model.tools.has(t.toolId)) continue;
+			if (!best || t.start > best.start) best = t;
+		}
+		return best ? v.model.tools.get(best.toolId) : undefined;
+	}
+
+	/**
+	 * Whether a background command still counts as running. Without an end record it normally is;
+	 * but if Claude Code is gone (no live status, session idle or done) and the output hasn't
+	 * changed for 10 minutes, it was most likely ended with the session.
+	 */
+	private taskLive(v: SessionView, task: BackgroundTask, now: number): boolean {
+		if (task.end !== undefined) return false;
+		if (v.live || v.state === "working" || v.state === "needs-you" || v.state === "waiting") return true;
+		const mtime = this.tails.get(task.id)?.mtimeMs;
+		return !mtime || now - mtime < 10 * 60_000;
+	}
+
+	private tailFor(task: BackgroundTask): OutputTail {
+		let tail = this.tails.get(task.id);
+		if (!tail) this.tails.set(task.id, (tail = new OutputTail(task.outputPath)));
+		return tail;
+	}
+
+	/** Read new output while the command runs, then once more after it ends, then stop. */
+	private followTail(v: SessionView, task: BackgroundTask, tail: OutputTail, running: boolean) {
+		if (!running) {
+			if (this.finalRead.has(task.id)) return;
+			this.finalRead.add(task.id);
+		}
+		void tail.read().then((changed) => {
+			if (changed && this.current()?.model.id === v.model.id) this.showTail(tail);
+		});
+	}
+
+	/** Put the tail's text into the shared screen's output area, keeping it scrolled to the end. */
+	private showTail(tail: OutputTail, force = false) {
+		const out = this.els.screen.querySelector<HTMLElement>(".cc-task-output");
+		if (!out || (!force && out.dataset.version === String(tail.version))) return;
+		const atEnd = out.scrollHeight - out.scrollTop - out.clientHeight < 8;
+		out.dataset.version = String(tail.version);
+		out.setText(tail.text || (tail.error ? `Can't read the output: ${tail.error}` : tail.version ? "(no output yet)" : "Reading output…"));
+		out.toggleClass("cc-muted", !tail.text);
+		if (atEnd || force) out.scrollTop = out.scrollHeight;
+	}
+
+	/** Forget readers for tasks the shown session no longer has. */
+	private dropTails(v: SessionView) {
+		for (const id of this.tails.keys()) {
+			if (!v.model.tasks.has(id)) {
+				this.tails.delete(id);
+				this.finalRead.delete(id);
+			}
+		}
+	}
+
 	private renderScreen(v: SessionView, now: number) {
 		const screen = this.els.screen;
 		let call: ToolCall | undefined;
@@ -280,7 +346,7 @@ export class CallView extends ItemView {
 		const picked = this.screenToolId ? v.model.tools.get(this.screenToolId) : undefined;
 		if (this.screenToolId && !picked) this.screenToolId = undefined; // dropped from memory
 		const pending = pendingTools(v.model).filter((c) => !isAgentTool(c.name) && (!forAgent || c.agentId === forAgent));
-		call = picked ?? pending[0];
+		call = picked ?? pending[0] ?? this.runningTaskCall(v, forAgent, now);
 		if (!call) {
 			for (let i = v.model.events.length - 1; i >= 0; i--) {
 				const ev = v.model.events[i];
@@ -292,10 +358,18 @@ export class CallView extends ItemView {
 				}
 			}
 		}
-		const key = call ? `${v.model.id}:${call.id}:${call.end ?? "run"}:${forAgent ?? ""}:${picked ? "picked" : ""}` : `${v.model.id}:none:${forAgent ?? ""}`;
+		this.dropTails(v);
+		const task = call?.taskId ? v.model.tasks.get(call.taskId) : undefined;
+		const tail = task ? this.tailFor(task) : undefined;
+		const taskRunning = !!task && this.taskLive(v, task, now);
+		if (task && tail) this.followTail(v, task, tail, taskRunning);
+		const key = call
+			? `${v.model.id}:${call.id}:${call.end ?? "run"}:${forAgent ?? ""}:${picked ? "picked" : ""}` + (task ? `:task:${taskRunning}:${task.status ?? ""}` : "")
+			: `${v.model.id}:none:${forAgent ?? ""}`;
 		const runningLabel = screen.querySelector(".cc-screen-elapsed");
 		if (key === this.screenKey) {
-			if (runningLabel && call) runningLabel.textContent = duration(now - call.start);
+			if (runningLabel && call) runningLabel.textContent = duration(now - (task?.start ?? call.start));
+			if (tail) this.showTail(tail);
 			return;
 		}
 		this.screenKey = key;
@@ -308,7 +382,13 @@ export class CallView extends ItemView {
 		const who = v.model.agents.get(call.agentId);
 		bar.createSpan({ cls: "cc-screen-tool", text: call.name });
 		bar.createSpan({ cls: "cc-muted", text: who?.isMain ? this.plugin.settings.leadName || "Lead" : who?.name ?? "" });
-		if (call.end === undefined) bar.createSpan({ cls: "cc-screen-elapsed is-running", text: duration(now - call.start) });
+		if (task) {
+			bar.createSpan({ cls: "cc-screen-bg", text: "background" });
+			if (taskRunning) bar.createSpan({ cls: "cc-screen-elapsed is-running", text: duration(now - task.start) });
+			else if (task.end !== undefined)
+				bar.createSpan({ cls: "cc-muted", text: `${duration(task.end - task.start)} · ${task.status ?? "ended"}` });
+			else bar.createSpan({ cls: "cc-muted", text: "no longer running" });
+		} else if (call.end === undefined) bar.createSpan({ cls: "cc-screen-elapsed is-running", text: duration(now - call.start) });
 		else bar.createSpan({ cls: "cc-muted", text: `${duration(call.end - call.start)}${call.isError ? " · failed" : ""}` });
 		if (picked) {
 			const back = bar.createEl("button", { cls: "cc-screen-back", text: "Back to live" });
@@ -318,7 +398,8 @@ export class CallView extends ItemView {
 				this.render();
 			};
 		}
-		renderToolBody(screen.createDiv({ cls: "cc-screen-body" + (call.isError ? " is-error" : "") }), call, (p) => this.fileLink(p));
+		renderToolBody(screen.createDiv({ cls: "cc-screen-body" + (call.isError ? " is-error" : "") }), call, (p) => this.fileLink(p), task ? { running: taskRunning } : undefined);
+		if (tail) this.showTail(tail, true);
 	}
 
 	private renderTicker(v: SessionView, force = false) {
@@ -398,7 +479,8 @@ function diffBlock(parent: HTMLElement, oldText: string, newText: string) {
 	for (const l of clipLines(newText, SCREEN_MAX_LINES / 2).split("\n")) pre.createDiv({ cls: "cc-add", text: "+ " + l });
 }
 
-export function renderToolBody(el: HTMLElement, call: ToolCall, link: (path: string) => HTMLElement) {
+/** `background`: the call started a background command; its output is filled in by the caller. */
+export function renderToolBody(el: HTMLElement, call: ToolCall, link: (path: string) => HTMLElement, background?: { running: boolean }) {
 	const i = call.input;
 	const path = str(i.file_path || i.notebook_path || i.path);
 	if (path) el.createDiv({ cls: "cc-screen-path" }).appendChild(link(path));
@@ -408,7 +490,10 @@ export function renderToolBody(el: HTMLElement, call: ToolCall, link: (path: str
 			const term = el.createEl("pre", { cls: "cc-terminal" });
 			if (i.description) term.createDiv({ cls: "cc-muted", text: `# ${str(i.description)}` });
 			term.createDiv({ cls: "cc-cmd", text: (call.name === "PowerShell" ? "PS> " : "$ ") + str(i.command) });
-			if (call.result !== undefined) term.createDiv({ text: clipLines(call.result) });
+			if (background) {
+				term.createDiv({ cls: "cc-task-output", attr: { "aria-live": "off", tabindex: "0", "aria-label": "Command output" } });
+				if (background.running) term.createDiv({ cls: "cc-cursor", text: "▌" });
+			} else if (call.result !== undefined) term.createDiv({ text: clipLines(call.result) });
 			else term.createDiv({ cls: "cc-cursor", text: "▌" });
 			return;
 		}

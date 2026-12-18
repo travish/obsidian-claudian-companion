@@ -1,0 +1,123 @@
+import { promises as fsp } from "fs";
+import { StringDecoder } from "string_decoder";
+
+/** How much of an existing output file to read the first time. */
+export const OUTPUT_TAIL_BYTES = 64 * 1024;
+/** Lines kept (and shown) from the end of the output. */
+export const OUTPUT_LINES = 200;
+
+/**
+ * Follows a background command's output file, keeping only its last lines. Read-only: the file
+ * is only ever opened for reading. Reads only bytes added since the last read; a file that
+ * shrinks is read again from its end. Errors never throw: the output path is internal to
+ * Claude Code, so a missing or unreadable file just leaves the text as it was.
+ */
+export class OutputTail {
+	/** The last `maxLines` lines, without terminal colour codes; `\r`-overwritten text resolved. */
+	text = "";
+	/** Bumped whenever `text` changes. */
+	version = 0;
+	/** File modification time at the last successful read (0 until then). */
+	mtimeMs = 0;
+	/** Set when the last read failed for a reason other than the file being missing. */
+	error?: string;
+
+	private offset = -1;
+	private size = -1;
+	private raw = "";
+	private decoder = new StringDecoder("utf8");
+	private reading?: Promise<boolean>;
+
+	constructor(
+		public readonly path: string,
+		private readonly maxLines = OUTPUT_LINES,
+		private readonly firstBytes = OUTPUT_TAIL_BYTES,
+	) {}
+
+	/** Read anything new. Resolves to whether `text` changed. Concurrent calls share one read. */
+	read(): Promise<boolean> {
+		this.reading ??= this.readOnce().finally(() => (this.reading = undefined));
+		return this.reading;
+	}
+
+	private async readOnce(): Promise<boolean> {
+		let fh;
+		try {
+			const st = await fsp.stat(this.path);
+			if (!st.isFile()) {
+				this.error = "not a file";
+				return false;
+			}
+			this.error = undefined;
+			if (st.size === this.size && st.mtimeMs === this.mtimeMs) return false;
+			let skipFirstLine = false;
+			if (this.offset < 0 || st.size < this.offset) {
+				// First read, or the file was truncated or replaced: start near its end.
+				this.offset = Math.max(0, st.size - this.firstBytes);
+				skipFirstLine = this.offset > 0;
+				this.raw = "";
+				this.decoder = new StringDecoder("utf8");
+			}
+			let chunk = "";
+			if (st.size > this.offset) {
+				fh = await fsp.open(this.path, "r");
+				const buf = Buffer.alloc(st.size - this.offset);
+				const { bytesRead } = await fh.read(buf, 0, buf.length, this.offset);
+				this.offset += bytesRead;
+				// StringDecoder holds back a multi-byte character split across reads.
+				chunk = this.decoder.write(buf.subarray(0, bytesRead));
+			}
+			this.size = st.size;
+			this.mtimeMs = st.mtimeMs;
+			if (skipFirstLine) {
+				const nl = chunk.indexOf("\n");
+				chunk = nl >= 0 ? chunk.slice(nl + 1) : "";
+			}
+			if (!chunk && this.version > 0) return false;
+			this.raw = keepLastLines(this.raw + chunk, this.maxLines);
+			const text = cleanOutput(this.raw, this.maxLines);
+			if (text === this.text && this.version > 0) return false;
+			this.text = text;
+			this.version++;
+			return true;
+		} catch (e) {
+			const code = (e as NodeJS.ErrnoException)?.code;
+			if (code !== "ENOENT" && code !== "ENOTDIR") this.error = (e as Error)?.message ?? String(e);
+			return false;
+		} finally {
+			await fh?.close().catch(() => undefined);
+		}
+	}
+}
+
+/** Keep the last `n` lines of raw text (a trailing partial line counts as one). */
+function keepLastLines(text: string, n: number): string {
+	let idx = text.length;
+	for (let i = 0; i <= n; i++) {
+		idx = text.lastIndexOf("\n", idx - 1);
+		if (idx < 0) return text;
+	}
+	return text.slice(idx + 1);
+}
+
+// Colour and cursor codes (CSI sequences) and OSC titles.
+const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
+/**
+ * Make terminal output readable: drop colour codes, and for progress bars that redraw a line with
+ * `\r`, keep only the last version of each line.
+ */
+export function cleanOutput(raw: string, maxLines = OUTPUT_LINES): string {
+	const lines = raw
+		.replace(ANSI, "")
+		.replace(/\r\n/g, "\n")
+		.split("\n")
+		.map((l) => {
+			const parts = l.split("\r");
+			// "50%\r100%\r" ends with an empty part: show the last non-empty version.
+			for (let i = parts.length - 1; i >= 0; i--) if (parts[i]) return parts[i];
+			return "";
+		});
+	if (lines.length && lines[lines.length - 1] === "") lines.pop();
+	return lines.slice(-maxLines).join("\n");
+}
