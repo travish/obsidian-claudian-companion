@@ -144,4 +144,4 @@
 .cc-card-reason { margin-top: var(--size-4-1); color: var(--color-red); font-size: var(--font-ui-smaller); }
 .cc-notice { cursor: pointer; border-left: 3px solid var(--color-red); overflow-wrap: anywhere; }
 .cc-notice-reason { color: var(--text-muted); margin-top: 2px; }
-.cc-notice-hint { color: var(--text-faint); font-size: var(--font-ui-smaller); margin-top: 4px; }
+.cc-notice-open { margin-top: var(--size-4-2); }

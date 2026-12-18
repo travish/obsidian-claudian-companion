@@ -50,6 +50,15 @@ describe("NeedsYouTracker", () => {
 		expect(t.update([view("a", "needs-you")], 3)).toEqual([]);
 	});
 
+	it("restarts the confirmation count when a session is missing from a poll", () => {
+		const t = new NeedsYouTracker(2);
+		t.update([view("a", "working")], 0);
+		expect(t.update([view("a", "needs-you")], 1)).toEqual([]);
+		t.update([], 2);
+		expect(t.update([view("a", "needs-you")], 3)).toEqual([]);
+		expect(ids(t.update([view("a", "needs-you")], 4))).toEqual(["a"]);
+	});
+
 	it("tracks sessions independently", () => {
 		const t = new NeedsYouTracker(1);
 		t.update([view("a", "working"), view("b", "waiting")], 0);

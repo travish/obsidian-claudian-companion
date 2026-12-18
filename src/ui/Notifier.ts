@@ -32,15 +32,24 @@ export class Notifier {
 			void this.plugin.openCall(v.model.id);
 		};
 
+		let button: HTMLButtonElement | undefined;
 		const frag = createFragment((f) => {
 			f.createEl("strong", { text: "Claude needs you" });
 			f.createDiv({ text: title });
 			f.createDiv({ cls: "cc-notice-reason", text: reason });
-			f.createDiv({ cls: "cc-notice-hint", text: "Click to open the live call" });
+			// A real button so the action is reachable by keyboard (Tab + Enter/Space), not only by mouse.
+			button = f.createEl("button", { cls: "cc-notice-open mod-cta", text: "Open live call" });
 		});
 		const notice = new Notice(frag, NOTICE_MS);
 		notice.noticeEl.addClass("cc-notice");
+		// Clicking anywhere on the notice still works for mouse users.
 		notice.noticeEl.addEventListener("click", open);
+		button?.addEventListener("click", (ev) => {
+			// The notice's own handler would call open() a second time.
+			ev.stopPropagation();
+			notice.hide();
+			open();
+		});
 
 		// Desktop notification only when Obsidian isn't focused: in front of you, the notice is enough.
 		if (this.plugin.settings.notifyDesktop && (forceDesktop || !document.hasFocus()) && typeof Notification !== "undefined") {
@@ -54,11 +63,23 @@ export class Notifier {
 	}
 }
 
-/** Bring the Obsidian window to the front (a plain window.focus() doesn't raise it on Windows). */
+/** Electron's current BrowserWindow: Obsidian's bundled `@electron/remote`, falling back to the legacy `electron.remote`. */
+function currentWindow() {
+	for (const load of [() => require("@electron/remote"), () => require("electron")?.remote]) {
+		try {
+			const win = load()?.getCurrentWindow?.();
+			if (win) return win;
+		} catch {
+			/* not available in this Obsidian version */
+		}
+	}
+	return undefined;
+}
+
+/** Bring the Obsidian window to the front, restoring it if minimized (window.focus() alone doesn't on Windows). */
 function focusWindow() {
 	try {
-		// eslint-disable-next-line @typescript-eslint/no-var-requires
-		const win = require("electron")?.remote?.getCurrentWindow?.();
+		const win = currentWindow();
 		if (win) {
 			if (win.isMinimized()) win.restore();
 			win.show();

@@ -10,8 +10,10 @@ import { SessionView } from "./types";
  * - Sessions already waiting when tracking starts (the first update) are
  *   treated as seen and don't alert.
  * - A session that disappears from the list (e.g. while the store re-reads
- *   after a settings change) keeps its state, so it doesn't re-alert when it
- *   comes back unchanged.
+ *   after a settings change, or a scan fails) keeps its alerted status, so it
+ *   doesn't re-alert when it comes back unchanged. Its confirmation streak is
+ *   reset, though: the state must again be seen on `confirmPolls` consecutive
+ *   polls before a first alert.
  */
 export class NeedsYouTracker {
 	private streak = new Map<string, number>();
@@ -24,6 +26,9 @@ export class NeedsYouTracker {
 	/** Feed the latest sessions; returns those to alert about now. */
 	update(views: SessionView[], now: number): SessionView[] {
 		const out: SessionView[] = [];
+		const present = new Set(views.map((v) => v.model.id));
+		// A poll where the session wasn't seen breaks the run of consecutive observations.
+		for (const id of [...this.streak.keys()]) if (!present.has(id)) this.streak.delete(id);
 		for (const v of views) {
 			const id = v.model.id;
 			this.lastSeen.set(id, now);
