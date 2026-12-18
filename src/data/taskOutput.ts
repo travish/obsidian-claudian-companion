@@ -65,9 +65,10 @@ export class OutputTail {
 			if (st.size === this.size && st.mtimeMs === this.mtimeMs) return false;
 			let skipFirstLine = false;
 			let reset = false;
-			if (this.offset < 0 || st.size < this.offset) {
+			// First read, a file that shrank, or more unread output than we'd keep anyway (e.g. after
+			// the screen showed something else for a while): start again from the bounded tail.
+			if (this.offset < 0 || st.size < this.offset || st.size - this.offset > this.firstBytes) {
 				reset = true;
-				// First read, or the file was truncated or replaced: start near its end.
 				this.offset = Math.max(0, st.size - this.firstBytes);
 				skipFirstLine = this.offset > 0;
 				this.raw = "";

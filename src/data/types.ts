@@ -111,6 +111,11 @@ export interface SessionModel {
 	seenToolIds: Set<string>;
 	/** Background commands by task id. */
 	tasks: Map<string, BackgroundTask>;
+	/**
+	 * Ends seen before their task's start: the main transcript is applied before sub-agent ones, so a
+	 * parent's TaskStop or notification can precede the sub-agent record that started the task.
+	 */
+	pendingTaskEnds: Map<string, { t: number; status?: string; summary?: string }>;
 }
 
 /** Contents of ~/.claude/sessions/<pid>.json, for live CLI sessions. */

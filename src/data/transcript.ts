@@ -195,6 +195,7 @@ export function newSession(id: string, file: string, projectDir: string, limits:
 		countedMessages: new Set(),
 		seenToolIds: new Set(),
 		tasks: new Map(),
+		pendingTaskEnds: new Map(),
 	};
 }
 
@@ -277,7 +278,14 @@ function applyTaskResult(model: SessionModel, call: ToolCall, extra: Rec, t: num
 	const path = extra.backgroundOutputPath;
 	if (typeof id === "string" && id && typeof path === "string" && path) {
 		call.taskId = id;
-		if (!model.tasks.has(id)) model.tasks.set(id, { id, toolId: call.id, agentId: call.agentId, outputPath: path, start: t || call.start });
+		if (!model.tasks.has(id)) {
+			model.tasks.set(id, { id, toolId: call.id, agentId: call.agentId, outputPath: path, start: t || call.start });
+			const early = model.pendingTaskEnds.get(id);
+			if (early) {
+				model.pendingTaskEnds.delete(id);
+				endTask(model, id, early.t, early.status, early.summary);
+			}
+		}
 		return;
 	}
 	if (call.name === "TaskStop" && typeof extra.task_id === "string") endTask(model, extra.task_id, t, "stopped");
@@ -285,7 +293,12 @@ function applyTaskResult(model: SessionModel, call: ToolCall, extra: Rec, t: num
 
 function endTask(model: SessionModel, id: string, t: number, status?: string, summary?: string) {
 	const task = model.tasks.get(id);
-	if (!task || task.end !== undefined) return;
+	if (!task) {
+		// Keep it for a start that may still come (bounded: these are rare).
+		if (!model.pendingTaskEnds.has(id) && model.pendingTaskEnds.size < 100) model.pendingTaskEnds.set(id, { t, status, summary });
+		return;
+	}
+	if (task.end !== undefined) return;
 	task.end = t || task.start;
 	task.status = status;
 	task.summary = summary;
@@ -294,6 +307,18 @@ function endTask(model: SessionModel, id: string, t: number, status?: string, su
 		model.tools.delete(task.toolId);
 		model.tasks.delete(id);
 	}
+}
+
+/**
+ * The starting call of background command `taskId` if it has ended and no other tool call (of
+ * `forAgent`, if given) has started since: a screen that was showing it keeps it up to show how it ended.
+ */
+export function justEndedTaskCall(model: SessionModel, taskId: string, forAgent?: string): ToolCall | undefined {
+	const task = model.tasks.get(taskId);
+	if (!task || task.end === undefined || (forAgent && task.agentId !== forAgent)) return undefined;
+	const end = task.end;
+	const later = model.events.some((e) => e.toolId && e.toolId !== task.toolId && e.ts > end && (!forAgent || e.agentId === forAgent));
+	return later ? undefined : model.tools.get(task.toolId);
 }
 
 function runningTask(model: SessionModel, call: ToolCall): boolean {
@@ -460,7 +485,10 @@ function pushEvent(model: SessionModel, ev: SessionModel["events"][number]) {
 			const call = model.tools.get(d.toolId);
 			// Keep pending calls, calls that spawned sub-agents, and calls whose background command still
 			// runs (the shared screen shows its output); endTask removes the latter once it ends.
-			if (call && call.end !== undefined && !isAgentTool(call.name) && !runningTask(model, call)) model.tools.delete(d.toolId);
+			if (call && call.end !== undefined && !isAgentTool(call.name) && !runningTask(model, call)) {
+				model.tools.delete(d.toolId);
+				if (call.taskId) model.tasks.delete(call.taskId); // a finished background command goes with its call
+			}
 		}
 	}
 }

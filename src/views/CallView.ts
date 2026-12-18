@@ -3,7 +3,7 @@ import type ClaudianCompanionPlugin from "../main";
 import { Agent, BackgroundTask, MAIN_AGENT, STATE_LABEL, SessionEvent, SessionView, ToolCall } from "../data/types";
 import { OutputTail } from "../data/taskOutput";
 import { pendingTools } from "../data/state";
-import { isAgentTool } from "../data/transcript";
+import { isAgentTool, justEndedTaskCall } from "../data/transcript";
 import { duration, hue, relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
 import { CALL_VIEW, renderContextGauge, renderIndicators, stateBadge } from "./shared";
 import { contextUsage, overridesFrom } from "../data/models";
@@ -34,6 +34,8 @@ export class CallView extends ItemView {
 	private tails = new Map<string, OutputTail>();
 	/** Task ids whose output was read once more after they ended. */
 	private finalRead = new Set<string>();
+	/** The background command currently on the shared screen, if any. */
+	private shownTaskId?: string;
 	/** Feed lines the user expanded. Events live as long as the parsed session, so identity is stable. */
 	private expanded = new WeakSet<SessionEvent>();
 	private els!: { header: HTMLElement; stage: HTMLElement; inspector: HTMLElement; screen: HTMLElement; ticker: HTMLElement };
@@ -290,6 +292,14 @@ export class CallView extends ItemView {
 	}
 
 	/**
+	 * The background command the screen was showing, if it has ended since and no other tool has
+	 * started after that: it stays up for its final read and to show how it ended.
+	 */
+	private justEndedTaskCall(v: SessionView, forAgent: string | undefined): ToolCall | undefined {
+		return this.shownTaskId ? justEndedTaskCall(v.model, this.shownTaskId, forAgent) : undefined;
+	}
+
+	/**
 	 * Whether a background command still counts as running. Without an end record it normally is;
 	 * but if Claude Code is gone (no live status, session idle or done) and the output hasn't
 	 * changed for 10 minutes, it was most likely ended with the session.
@@ -355,7 +365,7 @@ export class CallView extends ItemView {
 		const picked = this.screenToolId ? v.model.tools.get(this.screenToolId) : undefined;
 		if (this.screenToolId && !picked) this.screenToolId = undefined; // dropped from memory
 		const pending = pendingTools(v.model).filter((c) => !isAgentTool(c.name) && (!forAgent || c.agentId === forAgent));
-		call = picked ?? pending[0] ?? this.runningTaskCall(v, forAgent, now);
+		call = picked ?? pending[0] ?? this.runningTaskCall(v, forAgent, now) ?? this.justEndedTaskCall(v, forAgent);
 		if (!call) {
 			for (let i = v.model.events.length - 1; i >= 0; i--) {
 				const ev = v.model.events[i];
@@ -369,6 +379,7 @@ export class CallView extends ItemView {
 		}
 		this.dropTails(v);
 		const task = call?.taskId ? v.model.tasks.get(call.taskId) : undefined;
+		this.shownTaskId = task?.id;
 		const tail = task ? this.tailFor(task) : undefined;
 		const taskRunning = !!task && this.taskLive(v, task, now);
 		if (task && tail) this.followTail(v, task, tail, taskRunning);

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
-import { applyRecord, newSession, taskNotification } from "../src/data/transcript";
+import { applyRecord, justEndedTaskCall, newSession, taskNotification } from "../src/data/transcript";
 import { OutputTail, cleanOutput, compactRedraws } from "../src/data/taskOutput";
 import { MAX_EVENTS } from "../src/data/transcript";
 
@@ -220,5 +220,63 @@ describe("review follow-ups", () => {
 		applyRecord(m, notice("b1", "completed", 10));
 		expect(m.tools.has("bg")).toBe(false);
 		expect(m.tasks.has("b1")).toBe(false);
+	});
+});
+
+describe("review follow-ups, round 2", () => {
+	let dir: string;
+	beforeEach(() => (dir = mkdtempSync(join(tmpdir(), "cc-out-"))));
+	afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+	it("skips a large unread backlog instead of reading all of it", async () => {
+		const f = join(dir, "b.output");
+		writeFileSync(f, "start\n");
+		const t = new OutputTail(f, 1000, 100);
+		await t.read();
+		appendFileSync(f, "FIRST of the backlog\n" + "filler line\n".repeat(500) + "latest\n");
+		await t.read();
+		expect(t.text).not.toContain("FIRST");
+		expect(t.text.endsWith("latest")).toBe(true);
+		expect(t.text.length).toBeLessThan(200);
+	});
+
+	it("applies an end seen before its task's start (sub-agent transcripts are read after the parent's)", () => {
+		const m = newSession("s", "f", "d");
+		// The parent stops the task first...
+		applyRecord(m, use("stop", "TaskStop", { task_id: "b1" }, 20));
+		applyRecord(m, result("stop", "stopped", 21, { message: "stopped", task_id: "b1" }));
+		expect(m.tasks.size).toBe(0);
+		// ...then the start comes in (from the sub-agent's transcript).
+		applyRecord(m, use("t1", "Bash", { command: "a", run_in_background: true }, 0));
+		applyRecord(m, result("t1", "running", 1, started("b1")));
+		expect(m.tasks.get("b1")).toMatchObject({ status: "stopped", end: Date.parse(ts(21)) });
+		expect(m.pendingTaskEnds.size).toBe(0);
+	});
+
+	it("drops a finished background command's task when its call is evicted", () => {
+		const m = newSession("s", "f", "d");
+		applyRecord(m, use("bg", "Bash", { command: "a", run_in_background: true }, 0));
+		applyRecord(m, result("bg", "running", 1, started("b1")));
+		applyRecord(m, notice("b1", "completed", 2));
+		expect(m.tasks.has("b1")).toBe(true);
+		for (let i = 0; i < MAX_EVENTS + 5; i++) {
+			applyRecord(m, use("t" + i, "Read", { file_path: "x" }, 3));
+			applyRecord(m, result("t" + i, "ok", 4));
+		}
+		expect(m.tools.has("bg")).toBe(false);
+		expect(m.tasks.has("b1")).toBe(false);
+	});
+
+	it("keeps a just-ended command on screen until another tool starts", () => {
+		const m = newSession("s", "f", "d");
+		applyRecord(m, use("bg", "Bash", { command: "a", run_in_background: true }, 0));
+		applyRecord(m, result("bg", "running", 1, started("b1")));
+		applyRecord(m, use("r1", "Read", { file_path: "x" }, 5)); // started while the command ran
+		applyRecord(m, result("r1", "ok", 6));
+		expect(justEndedTaskCall(m, "b1")).toBeUndefined(); // still running
+		applyRecord(m, notice("b1", "completed", 10));
+		expect(justEndedTaskCall(m, "b1")?.id).toBe("bg");
+		applyRecord(m, use("r2", "Read", { file_path: "y" }, 12));
+		expect(justEndedTaskCall(m, "b1")).toBeUndefined();
 	});
 });
