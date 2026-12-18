@@ -25,8 +25,16 @@ describe("contextWindow", () => {
 		expect(normalizeModel("global.anthropic.claude-fable-5-2")).toBe("claude-fable-5-2");
 		expect(normalizeModel("anthropic.claude-haiku-4-5-v1:0")).toBe("claude-haiku-4-5");
 		expect(normalizeModel("claude-sonnet-4-5@20250929")).toBe("claude-sonnet-4-5");
+		expect(normalizeModel("claude-opus-4-5-20251101")).toBe("claude-opus-4-5");
+		expect(normalizeModel("anthropic.claude-sonnet-4-5-20250929-v1:0")).toBe("claude-sonnet-4-5");
+		expect(normalizeModel("claude-sonnet-4-20250514[1m]")).toBe("claude-sonnet-4[1m]");
 		expect(contextWindow("us.anthropic.claude-haiku-4-5")).toBe(200_000);
 		expect(contextWindow("claude-sonnet-4-5[1m]")).toBe(1_000_000);
+	});
+
+	it("applies an override to the model's dated snapshots", () => {
+		const { windows } = parseOverrides("claude-opus-4-5 = 1m");
+		expect(contextUsage(150_000, "claude-opus-4-5-20251101", windows)).toMatchObject({ window: 1_000_000, percent: 15 });
 	});
 
 	it("prefers an override, matched after normalizing", () => {

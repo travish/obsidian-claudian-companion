@@ -28,7 +28,8 @@ const WINDOWS: [RegExp, number][] = [
 
 /**
  * Reduce a model id to its Claude API form: lower case, without a provider prefix
- * (`global.anthropic.`, `us.anthropic.`), a Vertex `@date` or a Bedrock `-v1:0` suffix.
+ * (`global.anthropic.`, `us.anthropic.`), a Vertex `@date` or a Bedrock `-v1:0` suffix, or an
+ * API snapshot date (`-20251101`), so `claude-opus-4-5 = 1m` also applies to its dated snapshots.
  * A Claude Code `[1m]` suffix is kept; `contextWindow` reads it.
  */
 export function normalizeModel(id: string): string {
@@ -37,7 +38,8 @@ export function normalizeModel(id: string): string {
 		.toLowerCase()
 		.replace(/^(?:[a-z]+\.)?anthropic\./, "")
 		.replace(/@[\w-]+$/, "")
-		.replace(/-v\d+(?::\d+)?$/, "");
+		.replace(/-v\d+(?::\d+)?$/, "")
+		.replace(/-\d{8}(?=$|\[)/, "");
 }
 
 /** Parse "200k", "1m", "1,000,000" or "500000" into tokens; undefined if it isn't a positive number. */
