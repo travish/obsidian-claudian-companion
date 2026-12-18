@@ -365,7 +365,9 @@ export class CallView extends ItemView {
 		const picked = this.screenToolId ? v.model.tools.get(this.screenToolId) : undefined;
 		if (this.screenToolId && !picked) this.screenToolId = undefined; // dropped from memory
 		const pending = pendingTools(v.model).filter((c) => !isAgentTool(c.name) && (!forAgent || c.agentId === forAgent));
-		call = picked ?? pending[0] ?? this.runningTaskCall(v, forAgent, now) ?? this.justEndedTaskCall(v, forAgent);
+		// A command on screen that just ended comes before other running ones: it still needs its
+		// final read and to show how it ended.
+		call = picked ?? pending[0] ?? this.justEndedTaskCall(v, forAgent) ?? this.runningTaskCall(v, forAgent, now);
 		if (!call) {
 			for (let i = v.model.events.length - 1; i >= 0; i--) {
 				const ev = v.model.events[i];

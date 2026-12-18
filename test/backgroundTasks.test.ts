@@ -280,3 +280,27 @@ describe("review follow-ups, round 2", () => {
 		expect(justEndedTaskCall(m, "b1")).toBeUndefined();
 	});
 });
+
+describe("review follow-ups, round 3", () => {
+	let dir: string;
+	beforeEach(() => (dir = mkdtempSync(join(tmpdir(), "cc-out-"))));
+	afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+	it("keeps the latest redraw when the window holds only \\r redraws", async () => {
+		const f = join(dir, "b.output");
+		let bar = "";
+		for (let i = 1; i <= 400; i++) bar += `\rdownloading ${i}/400`;
+		writeFileSync(f, bar);
+		const t = new OutputTail(f, 200, 1000); // far smaller than the redraws
+		await t.read();
+		expect(t.text).toBe("downloading 400/400");
+	});
+
+	it("treats \\r\\n as one boundary when skipping the partial start", async () => {
+		const f = join(dir, "b.output");
+		writeFileSync(f, "x".repeat(500) + "\r\nnext line\n");
+		const t = new OutputTail(f, 200, 20);
+		await t.read();
+		expect(t.text).toBe("next line");
+	});
+});

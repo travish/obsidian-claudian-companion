@@ -86,8 +86,11 @@ export class OutputTail {
 			this.size = st.size;
 			this.mtimeMs = st.mtimeMs;
 			if (skipFirstLine) {
-				const nl = chunk.indexOf("\n");
-				chunk = nl >= 0 ? chunk.slice(nl + 1) : "";
+				// Drop the partial text before the first line break or redraw: a progress bar may redraw
+				// with "\r" for longer than the window without any "\n". "\r\n" is a single boundary.
+				const cut = chunk.search(/[\r\n]/);
+				if (cut < 0) chunk = "";
+				else chunk = chunk.slice(cut + (chunk.startsWith("\r\n", cut) ? 2 : 1));
 			}
 			// A reset (e.g. truncated to empty) must update the text even without new output.
 			if (!chunk && !reset && this.version > 0) return false;
