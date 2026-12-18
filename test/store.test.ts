@@ -1,0 +1,66 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { promises as fsp, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "fs";
+import { join } from "path";
+import { tmpdir } from "os";
+
+import { SessionStore } from "../src/data/store";
+import { JsonlTail } from "../src/data/transcript";
+
+const eacces = () => Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+let root: string;
+
+beforeEach(() => {
+	root = mkdtempSync(join(tmpdir(), "cc-store-"));
+});
+afterEach(() => {
+	vi.restoreAllMocks();
+	rmSync(root, { recursive: true, force: true });
+});
+
+const rec = (o: Record<string, unknown>) => JSON.stringify({ timestamp: new Date().toISOString(), ...o }) + "\n";
+
+describe("SessionStore", () => {
+	it("retries a sub-agent's metadata after a failed read, even if its transcript is unchanged", async () => {
+		const vault = "C:\\vault";
+		const proj = join(root, "projects", "C--vault");
+		const subs = join(proj, "s1", "subagents");
+		mkdirSync(subs, { recursive: true });
+		writeFileSync(join(proj, "s1.jsonl"), rec({ type: "user", message: { content: "hi" } }));
+		writeFileSync(join(subs, "agent-a.jsonl"), rec({ type: "assistant", message: { id: "m", content: [{ type: "text", text: "working" }] } }));
+		writeFileSync(join(subs, "agent-a.meta.json"), JSON.stringify({ agentType: "Explore", description: "Find tests" }));
+
+		const store = new SessionStore({
+			claudeDir: root, vaultPath: vault, allProjects: false, pollMs: 1000, idleMinutes: 3, lookbackHours: 24, leadName: "Lead",
+			limits: { messageChars: 2000, resultChars: 6000 },
+		});
+		let failures = 0;
+		store.on("poll-failed", () => failures++);
+
+		const realRead = fsp.readFile.bind(fsp);
+		const spy = vi.spyOn(fsp, "readFile").mockImplementation(((p: string, ...a: unknown[]) =>
+			String(p).endsWith(".meta.json") ? Promise.reject(eacces()) : (realRead as any)(p, ...a)) as any);
+		await store.poll();
+		expect(failures).toBe(1);
+		expect(store.lastError).toContain("EACCES");
+
+		spy.mockRestore();
+		await store.poll();
+		expect(store.lastError).toBeUndefined();
+		const agent = store.get("s1")?.model.agents.get("agent-a");
+		expect(agent?.name).toBe("Find tests");
+		expect(agent?.type).toBe("Explore");
+	});
+});
+
+describe("JsonlTail", () => {
+	it("re-reads after a failed open instead of treating the file as unchanged", async () => {
+		const f = join(root, "t.jsonl");
+		writeFileSync(f, rec({ a: 1 }));
+		const tail = new JsonlTail(f);
+		vi.spyOn(fsp, "open").mockRejectedValueOnce(eacces());
+		await expect(tail.read()).rejects.toThrow("EACCES");
+		const out = (await tail.read()) as Record<string, unknown>[];
+		expect(out).toHaveLength(1);
+		expect(out[0].a).toBe(1);
+	});
+});

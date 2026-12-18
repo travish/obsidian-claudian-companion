@@ -170,9 +170,10 @@ export class SessionStore extends Events {
 			}
 			// Re-read meta when the transcript changes (it flips `finished`).
 			if (t.subMetaChecked.get(agentId) !== f.mtimeMs) {
-				t.subMetaChecked.set(agentId, f.mtimeMs);
 				const meta = await readJson<SubagentMeta>(f.path.replace(/\.jsonl$/, ".meta.json"));
 				registerSubagent(t.model, agentId, meta);
+				// Cache only after a successful read, so a failed read is retried next poll.
+				t.subMetaChecked.set(agentId, f.mtimeMs);
 			}
 			const subRecs = await tail.read();
 			for (const r of subRecs) applyRecord(t.model, r as Record<string, unknown>, agentId);

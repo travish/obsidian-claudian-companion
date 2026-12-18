@@ -31,27 +31,35 @@ export class JsonlTail {
 			throw e;
 		}
 		if (st.size === this.size && st.mtimeMs === this.mtimeMs && this.offset >= 0) return [];
+		// Work on local copies and commit them only after a successful read, so a
+		// failed open/read is retried in full on the next poll instead of being
+		// skipped as "unchanged".
+		let offset = this.offset;
+		let partial = this.partial;
 		let skipFirstLine = false;
-		if (this.offset < 0 || st.size < this.offset) {
+		if (offset < 0 || st.size < offset) {
 			// First read, or file was truncated/replaced.
-			this.offset = Math.max(0, st.size - this.initialTail);
-			skipFirstLine = this.offset > 0;
-			this.partial = "";
+			offset = Math.max(0, st.size - this.initialTail);
+			skipFirstLine = offset > 0;
+			partial = "";
 		}
+		let text = "";
+		if (st.size > offset) {
+			const fh = await fsp.open(this.path, "r");
+			try {
+				const buf = Buffer.alloc(st.size - offset);
+				const { bytesRead } = await fh.read(buf, 0, buf.length, offset);
+				offset += bytesRead;
+				text = buf.subarray(0, bytesRead).toString("utf8");
+			} finally {
+				await fh.close();
+			}
+		}
+		this.offset = offset;
+		this.partial = partial;
 		this.size = st.size;
 		this.mtimeMs = st.mtimeMs;
-		if (st.size === this.offset) return [];
-		const fh = await fsp.open(this.path, "r");
-		let text: string;
-		try {
-			const buf = Buffer.alloc(st.size - this.offset);
-			const { bytesRead } = await fh.read(buf, 0, buf.length, this.offset);
-			this.offset += bytesRead;
-			text = buf.subarray(0, bytesRead).toString("utf8");
-		} finally {
-			await fh.close();
-		}
-		return this.feed(text, skipFirstLine);
+		return text ? this.feed(text, skipFirstLine) : [];
 	}
 
 	/** Exposed for tests: splits text into parsed records. */
