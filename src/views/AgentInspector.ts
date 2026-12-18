@@ -1,0 +1,126 @@
+import { App, Component, MarkdownRenderer, setIcon } from "obsidian";
+import { agentDetails } from "../data/agentInfo";
+import { SessionModel } from "../data/types";
+import { duration, tokens, toolSummary } from "../ui/format";
+
+export interface InspectorHost {
+	app: App;
+	/** Owner for rendered Markdown (child components are cleaned up with it). */
+	component: Component;
+	leadName(): string;
+	/** Show a tool call on the shared screen. */
+	showTool(toolId: string): void;
+	close(): void;
+}
+
+type Section = "brief" | "report";
+
+/** Detail panel for one agent in the live call view (issue #2). */
+export class AgentInspector {
+	private key = "";
+	/** Sections the person opened or closed, so polling doesn't reset them. */
+	private openSections = new Set<Section>(["report"]);
+	private durationEl?: HTMLElement;
+	/** Markdown children of the current render, unloaded on the next one. */
+	private md?: Component;
+
+	constructor(private el: HTMLElement, private host: InspectorHost) {
+		el.addClass("cc-inspector");
+		el.hide();
+	}
+
+	clear() {
+		this.el.empty();
+		this.el.hide();
+		this.key = "";
+		this.unloadMarkdown();
+	}
+
+	render(model: SessionModel, agentId: string, now: number) {
+		const d = agentDetails(model, agentId, now);
+		if (!d) return this.clear();
+		const a = d.agent;
+		const spawn = a.spawnToolUseId ? model.tools.get(a.spawnToolUseId) : undefined;
+		const key = [model.id, a.id, a.lastActivity, a.finished, a.outputTokens, a.failedTools, a.recentToolIds.length,
+			a.recentToolIds[a.recentToolIds.length - 1], spawn?.end, d.brief?.length, d.report?.length, this.host.leadName()].join("|");
+		// Rebuild only when something changed, so open sections, scroll and text selection survive polling.
+		if (key === this.key) {
+			if (d.running && this.durationEl && d.durationMs !== undefined) this.durationEl.setText(duration(d.durationMs));
+			return;
+		}
+		this.key = key;
+		this.unloadMarkdown();
+		this.md = this.host.component.addChild(new Component());
+		const el = this.el;
+		el.empty();
+		el.show();
+
+		const head = el.createDiv({ cls: "cc-inspector-head" });
+		head.createSpan({ cls: "cc-inspector-title", text: a.isMain ? this.host.leadName() : a.name });
+		if (a.type) head.createSpan({ cls: "cc-muted", text: a.type });
+		head.createSpan({ cls: d.running ? "cc-badge cc-state-working" : "cc-badge cc-state-done", text: a.isMain ? "Lead" : d.running ? "Working" : "Finished" });
+		const close = head.createEl("button", { cls: "clickable-icon cc-inspector-close", attr: { "aria-label": "Close inspector" } });
+		setIcon(close, "x");
+		close.onclick = () => this.host.close();
+
+		const stats = el.createDiv({ cls: "cc-inspector-stats" });
+		const stat = (label: string, value: string) => {
+			const s = stats.createDiv({ cls: "cc-inspector-stat" });
+			s.createDiv({ cls: "cc-muted", text: label });
+			return s.createDiv({ text: value });
+		};
+		stat("Model", (a.model ?? "unknown").replace(/^claude-/, ""));
+		stat("Started", d.startedAt ? new Date(d.startedAt).toLocaleTimeString() : "—");
+		this.durationEl = stat(d.running ? "Running for" : "Duration", d.durationMs !== undefined ? duration(d.durationMs) : "—");
+		stat("Output tokens", tokens(a.outputTokens));
+		stat("Context", a.contextTokens ? tokens(a.contextTokens) : "—");
+
+		this.section("brief", d.briefLabel, d.brief, a.isMain ? "No prompt yet." : "No brief recorded.");
+		this.section("report", d.reportLabel, d.report, a.isMain ? "Nothing said yet." : d.running ? "Still working…" : "No report recorded.");
+
+		const toolsEl = el.createDiv({ cls: "cc-inspector-block" });
+		const th = toolsEl.createDiv({ cls: "cc-inspector-label" });
+		th.setText(`Tools used · ${d.totalTools}`);
+		if (d.failedTools) th.createSpan({ cls: "cc-fail", text: ` · ✗ ${d.failedTools} failed` });
+		if (d.tools.length) {
+			const chips = toolsEl.createDiv({ cls: "cc-inspector-chips" });
+			for (const t of d.tools) chips.createSpan({ cls: "cc-chip", text: `${t.name} ${t.count}` });
+		} else toolsEl.createDiv({ cls: "cc-muted", text: "No tool calls yet." });
+
+		if (d.recent.length) {
+			const recentEl = el.createDiv({ cls: "cc-inspector-block" });
+			recentEl.createDiv({ cls: "cc-inspector-label", text: "Recent tool calls" });
+			const list = recentEl.createDiv({ cls: "cc-inspector-recent" });
+			for (const c of d.recent) {
+				const row = list.createEl("button", {
+					cls: "cc-recent-call" + (c.isError ? " is-error" : c.end === undefined ? " is-running" : ""),
+					attr: { "aria-label": "Show on the shared screen" },
+				});
+				row.createSpan({ cls: "cc-recent-icon", text: c.isError ? "✗" : c.end === undefined ? "⏳" : "✓" });
+				row.createSpan({ cls: "cc-recent-text", text: toolSummary(c.name, c.input) });
+				if (c.end !== undefined) row.createSpan({ cls: "cc-muted", text: duration(c.end - c.start) });
+				row.onclick = () => this.host.showTool(c.id);
+			}
+		}
+	}
+
+	private section(id: Section, label: string, text: string | undefined, empty: string) {
+		const det = this.el.createEl("details", { cls: "cc-inspector-block cc-inspector-section" });
+		det.open = this.openSections.has(id);
+		const summary = det.createEl("summary", { cls: "cc-inspector-label" });
+		summary.setText(label);
+		if (text) summary.createSpan({ cls: "cc-muted", text: ` · ${text.length.toLocaleString()} chars` });
+		det.addEventListener("toggle", () => {
+			if (det.open) this.openSections.add(id);
+			else this.openSections.delete(id);
+		});
+		const body = det.createDiv({ cls: "cc-inspector-md" });
+		if (text) void MarkdownRenderer.render(this.host.app, text, body, "", this.md ?? this.host.component);
+		else body.createDiv({ cls: "cc-muted", text: empty });
+	}
+
+	private unloadMarkdown() {
+		if (this.md) this.host.component.removeChild(this.md);
+		this.md = undefined;
+	}
+}

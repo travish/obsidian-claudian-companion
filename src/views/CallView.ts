@@ -5,6 +5,7 @@ import { pendingTools } from "../data/state";
 import { isAgentTool } from "../data/transcript";
 import { duration, hue, relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
 import { CALL_VIEW, renderIndicators, stateBadge } from "./shared";
+import { AgentInspector } from "./AgentInspector";
 
 const SPEAKING_MS = 8_000;
 const HIDE_FINISHED_MS = 2 * 60_000;
@@ -19,12 +20,17 @@ export class CallView extends ItemView {
 	/** Pinned session; undefined = follow newest active (if the setting allows). */
 	private pinned: string | undefined;
 	private focusAgent: string | undefined;
+	/** Agent shown in the inspector panel. */
+	private inspectAgent: string | undefined;
+	/** Tool call picked in the inspector; shown on the shared screen instead of the live one. */
+	private screenToolId: string | undefined;
+	private inspector!: AgentInspector;
 	private showFinished = false;
 	private screenKey = "";
 	private tickerKey = "";
 	/** Feed lines the user expanded. Events live as long as the parsed session, so identity is stable. */
 	private expanded = new WeakSet<SessionEvent>();
-	private els!: { header: HTMLElement; stage: HTMLElement; screen: HTMLElement; ticker: HTMLElement };
+	private els!: { header: HTMLElement; stage: HTMLElement; inspector: HTMLElement; screen: HTMLElement; ticker: HTMLElement };
 
 	constructor(leaf: WorkspaceLeaf, private plugin: ClaudianCompanionPlugin) {
 		super(leaf);
@@ -46,8 +52,7 @@ export class CallView extends ItemView {
 
 	async setState(state: CallState, result: Parameters<ItemView["setState"]>[1]) {
 		this.pinned = state?.sessionId;
-		this.focusAgent = undefined;
-		this.screenKey = "";
+		this.resetSelection();
 		if (this.els) this.render();
 		await super.setState(state, result);
 	}
@@ -55,8 +60,21 @@ export class CallView extends ItemView {
 	/** Pin a session (from the board). */
 	showSession(sessionId: string | undefined) {
 		this.pinned = sessionId;
+		this.resetSelection();
+		this.render();
+	}
+
+	/** Forget per-session selections when the shown session changes. */
+	private resetSelection() {
 		this.focusAgent = undefined;
+		this.inspectAgent = undefined;
+		this.screenToolId = undefined;
 		this.screenKey = "";
+	}
+
+	/** Open the inspector for an agent (from a tile's info button or a double-click). */
+	inspect(agentId: string | undefined) {
+		this.inspectAgent = agentId;
 		this.render();
 	}
 
@@ -67,9 +85,21 @@ export class CallView extends ItemView {
 		this.els = {
 			header: root.createDiv({ cls: "cc-call-header" }),
 			stage: root.createDiv({ cls: "cc-stage" }),
+			inspector: root.createDiv(),
 			screen: root.createDiv({ cls: "cc-screen" }),
 			ticker: root.createDiv({ cls: "cc-ticker" }),
 		};
+		this.inspector = new AgentInspector(this.els.inspector, {
+			app: this.app,
+			component: this,
+			leadName: () => this.plugin.settings.leadName || "Lead",
+			showTool: (id) => {
+				this.screenToolId = id;
+				this.screenKey = "";
+				this.render();
+			},
+			close: () => this.inspect(undefined),
+		});
 		this.registerEvent(this.plugin.store.on("changed", () => this.render()));
 		this.registerEvent(this.plugin.store.on("poll-failed", () => this.render()));
 		this.render();
@@ -92,11 +122,14 @@ export class CallView extends ItemView {
 			stage.createDiv({ cls: "cc-empty", text: "Nobody's on the call yet. Start a Claudian chat or a Claude Code session in this vault." });
 			screen.empty();
 			ticker.empty();
+			this.inspector.clear();
 			this.screenKey = "";
 			this.tickerKey = "";
 			return;
 		}
 		this.renderStage(v, now);
+		if (this.inspectAgent && v.model.agents.has(this.inspectAgent)) this.inspector.render(v.model, this.inspectAgent, now);
+		else this.inspector.clear();
 		this.renderScreen(v, now);
 		this.renderTicker(v);
 	}
@@ -170,8 +203,14 @@ export class CallView extends ItemView {
 		tile.style.setProperty("--cc-hue", String(hue(a.isMain ? v.model.id : a.id)));
 		tile.onclick = () => {
 			this.focusAgent = this.focusAgent === a.id ? undefined : a.id;
+			this.screenToolId = undefined;
 			this.screenKey = "";
 			this.render();
+		};
+		// Double-click (or the info button) opens the inspector; a single click still focuses the screen.
+		tile.ondblclick = (ev) => {
+			ev.preventDefault();
+			this.inspect(a.id);
 		};
 		avatar(tile.createDiv({ cls: "cc-avatar" }), a.isMain);
 		const body = tile.createDiv({ cls: "cc-tile-body" });
@@ -189,14 +228,27 @@ export class CallView extends ItemView {
 		stats.createSpan({ text: `⚡ ${tokens(a.outputTokens)}` });
 		if (a.contextTokens) stats.createSpan({ text: `ctx ${tokens(a.contextTokens)}` });
 		if (a.model && !a.isMain) stats.createSpan({ text: a.model.replace(/^claude-/, "") });
+
+		const info = tile.createEl("button", {
+			cls: "clickable-icon cc-tile-info" + (this.inspectAgent === a.id ? " is-active" : ""),
+			attr: { "aria-label": this.inspectAgent === a.id ? "Close inspector" : `Inspect ${a.isMain ? "lead" : a.name}` },
+		});
+		setIcon(info, "info");
+		info.onclick = (ev) => {
+			ev.stopPropagation(); // don't also toggle screen focus
+			this.inspect(this.inspectAgent === a.id ? undefined : a.id);
+		};
+		info.ondblclick = (ev) => ev.stopPropagation();
 	}
 
 	private renderScreen(v: SessionView, now: number) {
 		const screen = this.els.screen;
 		let call: ToolCall | undefined;
 		const forAgent = this.focusAgent;
+		const picked = this.screenToolId ? v.model.tools.get(this.screenToolId) : undefined;
+		if (this.screenToolId && !picked) this.screenToolId = undefined; // dropped from memory
 		const pending = pendingTools(v.model).filter((c) => !isAgentTool(c.name) && (!forAgent || c.agentId === forAgent));
-		call = pending[0];
+		call = picked ?? pending[0];
 		if (!call) {
 			for (let i = v.model.events.length - 1; i >= 0; i--) {
 				const ev = v.model.events[i];
@@ -208,7 +260,7 @@ export class CallView extends ItemView {
 				}
 			}
 		}
-		const key = call ? `${v.model.id}:${call.id}:${call.end ?? "run"}:${forAgent ?? ""}` : `${v.model.id}:none:${forAgent ?? ""}`;
+		const key = call ? `${v.model.id}:${call.id}:${call.end ?? "run"}:${forAgent ?? ""}:${picked ? "picked" : ""}` : `${v.model.id}:none:${forAgent ?? ""}`;
 		const runningLabel = screen.querySelector(".cc-screen-elapsed");
 		if (key === this.screenKey) {
 			if (runningLabel && call) runningLabel.textContent = duration(now - call.start);
@@ -226,6 +278,14 @@ export class CallView extends ItemView {
 		bar.createSpan({ cls: "cc-muted", text: who?.isMain ? this.plugin.settings.leadName || "Lead" : who?.name ?? "" });
 		if (call.end === undefined) bar.createSpan({ cls: "cc-screen-elapsed is-running", text: duration(now - call.start) });
 		else bar.createSpan({ cls: "cc-muted", text: `${duration(call.end - call.start)}${call.isError ? " · failed" : ""}` });
+		if (picked) {
+			const back = bar.createEl("button", { cls: "cc-screen-back", text: "Back to live" });
+			back.onclick = () => {
+				this.screenToolId = undefined;
+				this.screenKey = "";
+				this.render();
+			};
+		}
 		renderToolBody(screen.createDiv({ cls: "cc-screen-body" + (call.isError ? " is-error" : "") }), call, (p) => this.fileLink(p));
 	}
 

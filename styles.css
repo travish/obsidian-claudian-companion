@@ -145,3 +145,36 @@
 .cc-notice { cursor: pointer; border-left: 3px solid var(--color-red); overflow-wrap: anywhere; }
 .cc-notice-reason { color: var(--text-muted); margin-top: 2px; }
 .cc-notice-open { margin-top: var(--size-4-2); }
+
+/* agent inspector (#2) */
+.cc-tile-info { flex: none; align-self: flex-start; opacity: .5; }
+.cc-tile:hover .cc-tile-info, .cc-tile-info:focus-visible, .cc-tile-info.is-active { opacity: 1; }
+.cc-tile-info.is-active { color: var(--interactive-accent); }
+.cc-inspector {
+  border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m);
+  background: var(--background-secondary); padding: var(--size-4-2) var(--size-4-3);
+  display: flex; flex-direction: column; gap: var(--size-4-2); max-height: 50vh; overflow: auto; flex: none;
+}
+.cc-inspector-head { display: flex; align-items: center; gap: var(--size-4-2); }
+.cc-inspector-title { font-weight: var(--font-semibold); font-size: var(--font-ui-medium); }
+.cc-inspector-close { margin-left: auto; }
+.cc-inspector-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: var(--size-4-2); }
+.cc-inspector-stat > :first-child { font-size: var(--font-ui-smaller); }
+.cc-inspector-label { font-weight: var(--font-semibold); margin-bottom: var(--size-4-1); }
+.cc-inspector-section > summary { cursor: pointer; }
+.cc-inspector-md { padding-left: var(--size-4-3); border-left: 2px solid var(--background-modifier-border); }
+.cc-inspector-md > :first-child { margin-top: 0; }
+.cc-inspector-md > :last-child { margin-bottom: 0; }
+.cc-inspector-chips { display: flex; flex-wrap: wrap; gap: var(--size-4-1); }
+.cc-chip { padding: 1px 8px; border-radius: var(--radius-l); background: var(--background-modifier-hover); font-size: var(--font-ui-smaller); font-family: var(--font-monospace); }
+.cc-inspector-recent { display: flex; flex-direction: column; gap: 2px; }
+.cc-recent-call {
+  display: flex; gap: var(--size-4-2); align-items: center; justify-content: flex-start; text-align: left;
+  width: 100%; height: auto; padding: 2px var(--size-4-2); background: transparent; box-shadow: none;
+  font-family: var(--font-monospace); font-size: var(--font-ui-smaller); cursor: pointer;
+}
+.cc-recent-call:hover { background: var(--background-modifier-hover); }
+.cc-recent-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-recent-call.is-error .cc-recent-icon { color: var(--text-error); }
+.cc-recent-call.is-running .cc-recent-icon { color: var(--color-green); }
+.cc-screen-back { margin-left: auto; font-size: var(--font-ui-smaller); }
