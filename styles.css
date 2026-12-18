@@ -210,3 +210,14 @@
 .cc-web-links li { overflow-wrap: anywhere; }
 .cc-web-text { margin-top: var(--size-4-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .cc-browser-details { margin-top: var(--size-4-1); font-family: var(--font-monospace); font-size: var(--font-ui-smaller); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Plan section (#7) */
+.cc-plan { margin: var(--size-4-2) 0; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); }
+.cc-plan-head { display: flex; align-items: center; gap: var(--size-4-2); padding: var(--size-4-1) var(--size-4-2); }
+.cc-plan-toggle { display: flex; align-items: center; gap: var(--size-4-2); flex: 1; min-width: 0; background: none; box-shadow: none; padding: 0; height: auto; justify-content: flex-start; cursor: pointer; }
+.cc-plan-chevron { display: flex; color: var(--text-muted); }
+.cc-plan-label { font-weight: var(--font-semibold); }
+.cc-plan-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
+.cc-plan-approved { color: var(--color-green); font-size: var(--font-ui-smaller); }
+.cc-plan-time { font-size: var(--font-ui-smaller); white-space: nowrap; }
+.cc-plan-body { max-height: 40vh; overflow: auto; padding: 0 var(--size-4-3) var(--size-4-2); border-top: 1px solid var(--background-modifier-border); user-select: text; }
