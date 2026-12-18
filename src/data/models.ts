@@ -64,7 +64,8 @@ export function parseOverrides(text: string): ParsedOverrides {
 	text.split(/\r?\n/).forEach((raw, i) => {
 		const line = raw.trim();
 		if (!line || line.startsWith("#")) return;
-		const eq = line.search(/[=:]/);
+		// Prefer "="; a ":" separator is taken from the end, since Bedrock ids contain one ("…-v1:0").
+		const eq = line.includes("=") ? line.indexOf("=") : line.lastIndexOf(":");
 		const model = eq > 0 ? normalizeModel(line.slice(0, eq)) : "";
 		const tokens = eq > 0 ? parseTokens(line.slice(eq + 1)) : undefined;
 		if (model && tokens) windows.set(model, tokens);

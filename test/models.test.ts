@@ -71,4 +71,11 @@ describe("parsing settings", () => {
 		expect([...windows]).toEqual([["claude-opus-4-5", 1_000_000], ["claude-haiku-4-5", 300_000]]);
 		expect(badLines).toEqual([5, 6]);
 	});
+
+	it("reads Bedrock ids, whose version suffix contains a colon", () => {
+		const { windows, badLines } = parseOverrides("anthropic.claude-haiku-4-5-v1:0 = 400k\nanthropic.claude-opus-4-5-v1:0: 1m");
+		expect(badLines).toEqual([]);
+		expect([...windows]).toEqual([["claude-haiku-4-5", 400_000], ["claude-opus-4-5", 1_000_000]]);
+		expect(contextUsage(100_000, "anthropic.claude-haiku-4-5-v1:0", windows)).toMatchObject({ window: 400_000, percent: 25 });
+	});
 });
