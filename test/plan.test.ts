@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { applyRecord, newSession } from "../src/data/transcript";
-import { PlanFile, findPlanFile, isInside, planNote, planTitle, safeFileName, uniqueNotePath } from "../src/data/plan";
+import { PlanFile, findPlanFile, isInside, newPlanLookup, planNote, planTitle, planViewKey, refreshPlanFile, safeFileName, uniqueNotePath } from "../src/data/plan";
 
 const ts = (s: number) => new Date(Date.UTC(2026, 11, 18, 10, 0, s)).toISOString();
 const use = (id: string, name: string, input: Record<string, unknown>, s = 0) => ({
@@ -147,5 +147,69 @@ describe("plan files", () => {
 		mkdirSync(path);
 		await f.read();
 		expect(f.error).toBe("not a file");
+	});
+});
+
+describe("choosing the plan file to show", () => {
+	let dir: string;
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "occ-planpick-"));
+	});
+	afterEach(() => rmSync(dir, { recursive: true, force: true }));
+	const SEARCH = 10_000;
+
+	it("falls back to the file named after the session when the named file is missing", async () => {
+		writeFileSync(join(dir, "found-of-s1.md"), "# Found");
+		const st = newPlanLookup();
+		expect(await refreshPlanFile(st, dir, "s1", join(dir, "gone-of-s1.md"), 0, SEARCH)).toBe(true);
+		expect(st.file?.path).toBe(join(dir, "found-of-s1.md"));
+		expect(await refreshPlanFile(st, dir, "s1", join(dir, "gone-of-s1.md"), 1000, SEARCH)).toBe(false); // nothing changed
+	});
+
+	it("prefers the named file once it exists", async () => {
+		writeFileSync(join(dir, "found-of-s1.md"), "# Found");
+		const st = newPlanLookup();
+		await refreshPlanFile(st, dir, "s1", join(dir, "named-of-s1.md"), 0, SEARCH);
+		writeFileSync(join(dir, "named-of-s1.md"), "# Named");
+		expect(await refreshPlanFile(st, dir, "s1", join(dir, "named-of-s1.md"), 1000, SEARCH)).toBe(true);
+		expect(st.file?.text).toBe("# Named");
+	});
+
+	it("looks again for a newer file named after the session", async () => {
+		writeFileSync(join(dir, "old-of-s1.md"), "# Old");
+		utimesSync(join(dir, "old-of-s1.md"), 1000, 1000);
+		const st = newPlanLookup();
+		await refreshPlanFile(st, dir, "s1", undefined, 0, SEARCH);
+		expect(st.file?.text).toBe("# Old");
+		writeFileSync(join(dir, "new-of-s1.md"), "# New");
+		await refreshPlanFile(st, dir, "s1", undefined, 5000, SEARCH);
+		expect(st.file?.text).toBe("# Old"); // not yet: searches are spaced out
+		expect(await refreshPlanFile(st, dir, "s1", undefined, 10_000, SEARCH)).toBe(true);
+		expect(st.file?.text).toBe("# New");
+	});
+
+	it("starts over when the Claude folder changes", async () => {
+		writeFileSync(join(dir, "a-of-s1.md"), "# In old folder");
+		const other = mkdtempSync(join(tmpdir(), "occ-planpick2-"));
+		try {
+			const st = newPlanLookup();
+			await refreshPlanFile(st, dir, "s1", undefined, 0, SEARCH);
+			expect(st.file).toBeDefined();
+			expect(await refreshPlanFile(st, other, "s1", join(dir, "a-of-s1.md"), 1000, SEARCH)).toBe(true);
+			expect(st.file).toBeUndefined(); // the old folder's file isn't inside the new one
+		} finally {
+			rmSync(other, { recursive: true, force: true });
+		}
+	});
+
+	it("redraws when a different file has text of the same length", async () => {
+		writeFileSync(join(dir, "a.md"), "# One");
+		writeFileSync(join(dir, "b.md"), "# Two");
+		const a = new PlanFile(join(dir, "a.md"));
+		const b = new PlanFile(join(dir, "b.md"));
+		await a.read();
+		await b.read();
+		expect(a.version).toBe(b.version);
+		expect(planViewKey("s1", true, a, undefined, a.text!)).not.toBe(planViewKey("s1", true, b, undefined, b.text!));
 	});
 });

@@ -1,6 +1,6 @@
 import { Component, ItemView, MarkdownRenderer, Notice, TFile, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
 import { join } from "path";
-import { PlanFile, findPlanFile, isInside, planNote, planTitle, safeFileName, uniqueNotePath } from "../data/plan";
+import { PlanLookup, newPlanLookup, planNote, planTitle, planViewKey, refreshPlanFile, safeFileName, uniqueNotePath } from "../data/plan";
 import type { SessionModel } from "../data/types";
 import type ClaudianCompanionPlugin from "../main";
 import { Agent, BackgroundTask, MAIN_AGENT, STATE_LABEL, SessionEvent, SessionView, ToolCall } from "../data/types";
@@ -46,7 +46,9 @@ export class CallView extends ItemView {
 	private expanded = new WeakSet<SessionEvent>();
 	private els!: { header: HTMLElement; stage: HTMLElement; inspector: HTMLElement; plan: HTMLElement; screen: HTMLElement; ticker: HTMLElement };
 	/** Plan files by session id (see #7), and when one was last looked for. */
-	private plans = new Map<string, { file?: PlanFile; searchedAt: number; busy?: boolean }>();
+	private plans = new Map<string, { lookup: PlanLookup; busy?: boolean }>();
+	/** A plan is being saved; further clicks wait for it. */
+	private savingPlan = false;
 	private planOpen = false;
 	private planKey = "";
 	/** Owns the rendered plan's Markdown children, replaced on each redraw. */
@@ -505,25 +507,14 @@ export class CallView extends ItemView {
 	private refreshPlan(v: SessionView) {
 		const id = v.model.id;
 		let st = this.plans.get(id);
-		if (!st) this.plans.set(id, (st = { searchedAt: 0 }));
+		if (!st) this.plans.set(id, (st = { lookup: newPlanLookup() }));
 		if (st.busy) return;
 		const state = st;
-		const dir = this.plansDir();
-		const named = v.model.plan?.path;
 		state.busy = true;
 		void (async () => {
 			let changed = false;
 			try {
-				let path = named && isInside(dir, named) ? named : state.file?.path;
-				if (!path && Date.now() - state.searchedAt > PLAN_SEARCH_MS) {
-					state.searchedAt = Date.now();
-					path = await findPlanFile(dir, id);
-				}
-				if (path && state.file?.path !== path) {
-					state.file = new PlanFile(path);
-					changed = true;
-				}
-				if (state.file) changed = (await state.file.read()) || changed;
+				changed = await refreshPlanFile(state.lookup, this.plansDir(), id, v.model.plan?.path, Date.now(), PLAN_SEARCH_MS);
 			} catch {
 				// The plans folder couldn't be listed; the transcript's text is shown meanwhile.
 			} finally {
@@ -544,7 +535,7 @@ export class CallView extends ItemView {
 
 	/** The plan section: a collapsible header with the plan's title, and the plan as Markdown. */
 	private renderPlan(v: SessionView) {
-		const file = this.plans.get(v.model.id)?.file;
+		const file = this.plans.get(v.model.id)?.lookup.file;
 		const fromFile = file?.text !== undefined;
 		const text = fromFile ? file!.text! : v.model.plan?.text;
 		if (!text?.trim()) {
@@ -556,10 +547,13 @@ export class CallView extends ItemView {
 		}
 		const plan = v.model.plan;
 		const updated = fromFile ? file!.mtimeMs : plan?.t ?? 0;
-		const key = `${v.model.id}:${this.planOpen}:${fromFile ? "f" + file!.version : "t" + plan?.t}:${text.length}:${plan?.approved}`;
+		const key = planViewKey(v.model.id, this.planOpen, fromFile ? file : undefined, plan, text);
 		if (key === this.planKey) return;
 		this.planKey = key;
 		const el = this.els.plan;
+		// Rebuilding replaces the buttons: keep keyboard focus on the one that had it.
+		const active = document.activeElement;
+		const refocus = active instanceof HTMLElement && el.contains(active) ? (active.matches(".cc-plan-save") ? ".cc-plan-save" : ".cc-plan-toggle") : undefined;
 		el.empty();
 		el.show();
 		if (this.planComponent) this.removeChild(this.planComponent);
@@ -587,7 +581,9 @@ export class CallView extends ItemView {
 			head.createSpan({ cls: "cc-muted cc-plan-time", text: `updated ${when}`, attr: { title: d.toLocaleString() } });
 		}
 		const save = head.createEl("button", { cls: "cc-plan-save", text: "Save as note" });
+		save.disabled = this.savingPlan;
 		save.onclick = () => void this.savePlan(v.model, text, title, updated, fromFile ? file!.path : plan?.path);
+		if (refocus) el.querySelector<HTMLElement>(refocus)?.focus();
 		if (!this.planOpen) return;
 		const body = el.createDiv({ cls: "cc-plan-body markdown-rendered" });
 		this.planComponent = this.addChild(new Component());
@@ -596,6 +592,14 @@ export class CallView extends ItemView {
 
 	/** Write the plan to a new note in the plan folder and open it. */
 	private async savePlan(model: SessionModel, text: string, title: string, updated: number, planFile?: string) {
+		// Two saves at once could both pick the same free name.
+		if (this.savingPlan) return;
+		this.savingPlan = true;
+		const setDisabled = (on: boolean) => {
+			const btn = this.els.plan.querySelector<HTMLButtonElement>(".cc-plan-save");
+			if (btn) btn.disabled = on;
+		};
+		setDisabled(true);
 		try {
 			const folder = normalizePath(this.plugin.settings.planFolder.trim() || "/").replace(/^\/+|\/+$/g, "");
 			const adapter = this.app.vault.adapter;
@@ -617,6 +621,9 @@ export class CallView extends ItemView {
 			await this.app.workspace.getLeaf("tab").openFile(file);
 		} catch (e) {
 			new Notice(`Couldn't save the plan: ${(e as Error).message}`);
+		} finally {
+			this.savingPlan = false;
+			setDisabled(false);
 		}
 	}
 

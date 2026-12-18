@@ -372,7 +372,8 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 			const queued = rec.type === "queue-operation" ? (rec.operation === "enqueue" ? rec.content : undefined) : rec.attachment?.type === "queued_command" ? rec.attachment.prompt : undefined;
 			const notice = taskNotification(queued);
 			if (notice) endTask(model, notice.id, ts(rec), notice.status, notice.summary);
-			if (isMain && rec.type === "attachment") planFromAttachment(model, rec.attachment, ts(rec));
+			// Sidechain records in the main file belong to older-style sub-agents.
+			if (isMain && rec.type === "attachment" && !rec.isSidechain) planFromAttachment(model, rec.attachment, ts(rec));
 			return;
 		}
 		case "user":
