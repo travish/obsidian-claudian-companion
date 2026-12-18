@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
-import { INITIAL_TAIL_BYTES, applyRecord, mergeHead, newSession, scanHead } from "../src/data/transcript";
+import { INITIAL_TAIL_BYTES, JsonlTail, applyRecord, mergeHead, newSession, scanHead } from "../src/data/transcript";
 import { SessionStore } from "../src/data/store";
 
 let root: string;
@@ -149,5 +149,43 @@ describe("SessionStore with a transcript larger than the tail window", () => {
 		expect(v.model.title).toBe("Album review migration");
 		expect(v.model.firstPrompt).toBe("Migrate the album reviews");
 		expect(v.model.lastPrompt).toBe("now check the last ten");
+	});
+});
+
+describe("exact window boundaries", () => {
+	it("keeps a tail line that starts exactly where the tail window starts", async () => {
+		const f = join(root, "s.jsonl");
+		const a = prompt("before the window");
+		const b = prompt("exactly at the window");
+		writeFileSync(f, a + b);
+		const tail = new JsonlTail(f, b.length); // window starts at the first byte of b
+		const recs = (await tail.read()) as Record<string, any>[];
+		expect(recs.map((r) => r.message.content)).toEqual(["exactly at the window"]);
+	});
+
+	it("recovers an opening prompt that starts exactly at the head-scan limit", async () => {
+		const proj = join(root, "projects", "C--vault");
+		mkdirSync(proj, { recursive: true });
+		const base = line({ type: "attachment", pad: "" });
+		const head = line({ type: "attachment", pad: "p".repeat(64 * 1024 - base.length) });
+		expect(head.length).toBe(64 * 1024);
+		const first = prompt("The opening prompt at byte 65536");
+		const later = prompt("a later prompt");
+		const total = INITIAL_TAIL_BYTES + 64 * 1024;
+		const fillBase = say("", "fill");
+		const fill = say("x".repeat(total - head.length - first.length - later.length - fillBase.length), "fill");
+		writeFileSync(join(proj, "exact.jsonl"), head + first + fill + later);
+		const store = new SessionStore(opts());
+		await store.poll();
+		expect(store.get("exact")!.model.firstPrompt).toBe("The opening prompt at byte 65536");
+	});
+
+	it("includes a line starting exactly at maxBytes in the head scan", async () => {
+		const f = join(root, "s.jsonl");
+		const base = line({ type: "attachment", pad: "" });
+		// The limit sits on a 64 KB chunk boundary, so the first chunk ends with nothing pending.
+		const head = line({ type: "attachment", pad: "p".repeat(64 * 1024 - base.length) });
+		writeFileSync(f, head + prompt("right at the limit"));
+		expect((await scanHead(f, 64 * 1024)).firstPrompt).toBe("right at the limit");
 	});
 });

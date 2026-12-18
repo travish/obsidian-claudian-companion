@@ -50,6 +50,9 @@ export class JsonlTail {
 		if (offset < 0 || st.size < offset) {
 			// First read, or file was truncated/replaced.
 			offset = Math.max(0, st.size - this.initialTail);
+			// The first line in the window may be partial, so it is dropped. Start one byte early: if that
+			// byte is a newline, the dropped "line" is empty and a line starting exactly at the window is kept.
+			if (offset > 0) offset--;
 			skipFirstLine = offset > 0;
 			startOffset = offset;
 			partial = "";
@@ -143,8 +146,9 @@ export async function scanHead(path: string, maxBytes = HEAD_SCAN_BYTES): Promis
 		// Past `maxBytes`, keep reading only to finish the line in progress (bounded by HEAD_OVERRUN):
 		// the tail reader skips that line, so stopping mid-line would lose it from both sides.
 		const hardLimit = maxBytes + HEAD_OVERRUN;
-		// `info.scanned - pending.length` is where the unfinished line starts.
-		while (info.scanned - pending.length < maxBytes && info.scanned < hardLimit) {
+		// `info.scanned - pending.length` is where the unfinished line starts. A line starting exactly at
+		// `maxBytes` is included too, in case the tail reader treated it as partial.
+		while (info.scanned - pending.length <= maxBytes && info.scanned < hardLimit) {
 			const { bytesRead } = await fh.read(buf, 0, Math.min(HEAD_CHUNK, hardLimit - info.scanned), info.scanned);
 			if (bytesRead === 0) break;
 			info.scanned += bytesRead;
