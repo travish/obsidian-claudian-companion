@@ -23,7 +23,16 @@ export class NeedsYouTracker {
 
 	constructor(private confirmPolls = 2, private forgetAfterMs = 24 * 3600_000) {}
 
-	/** Feed the latest sessions; returns those to alert about now. */
+	/**
+	 * Call when a poll failed to read sessions. A failed poll breaks any run of
+	 * consecutive needs-you observations, but keeps alerted sessions and does
+	 * not end startup suppression: only a successful snapshot does that.
+	 */
+	pollFailed(): void {
+		this.streak.clear();
+	}
+
+	/** Feed the latest sessions from a successful poll; returns those to alert about now. */
 	update(views: SessionView[], now: number): SessionView[] {
 		const out: SessionView[] = [];
 		const present = new Set(views.map((v) => v.model.id));

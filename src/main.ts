@@ -39,6 +39,7 @@ export default class ClaudianCompanionPlugin extends Plugin {
 				this.notifier?.onSessionsChanged();
 			}),
 		);
+		this.registerEvent(this.store.on("poll-failed", () => this.notifier?.onPollFailed()));
 		this.addSettingTab(new CompanionSettingTab(this.app, this));
 
 		this.app.workspace.onLayoutReady(() => this.store.start());
@@ -72,13 +73,17 @@ export default class ClaudianCompanionPlugin extends Plugin {
 		this.statusBar?.render(this.settings.statusBar);
 	}
 
-	/** Sample alert, using the newest real session if there is one so clicking it goes somewhere. */
+	/**
+	 * Sample alert, using the newest real session if there is one so clicking it goes somewhere.
+	 * With no sessions the sample has an empty id, so clicking it opens the call view unpinned
+	 * (following the newest session) rather than pinning a session that doesn't exist.
+	 */
 	sendTestNotification() {
 		const real = this.store.newestActive();
 		const sample: SessionView = real
 			? { ...real, reason: "This is a test notification" }
 			: {
-					model: Object.assign(newSession("test", "", "", DEFAULT_TEXT_LIMITS), { title: "Example session" }),
+					model: Object.assign(newSession("", "", "", DEFAULT_TEXT_LIMITS), { title: "Example session" }),
 					state: "needs-you",
 					reason: "This is a test notification",
 					indicators: { quiet: false, failures: 0, looping: false },

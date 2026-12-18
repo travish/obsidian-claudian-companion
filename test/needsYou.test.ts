@@ -59,6 +59,32 @@ describe("NeedsYouTracker", () => {
 		expect(ids(t.update([view("a", "needs-you")], 4))).toEqual(["a"]);
 	});
 
+	it("does not count a failed poll as a consecutive observation", () => {
+		const t = new NeedsYouTracker(2);
+		t.update([view("a", "working")], 0);
+		expect(t.update([view("a", "needs-you")], 1)).toEqual([]);
+		t.pollFailed();
+		expect(t.update([view("a", "needs-you")], 3)).toEqual([]);
+		expect(ids(t.update([view("a", "needs-you")], 4))).toEqual(["a"]);
+	});
+
+	it("keeps startup suppression until the first successful poll", () => {
+		const t = new NeedsYouTracker(1);
+		t.pollFailed();
+		t.pollFailed();
+		// First successful snapshot: sessions already waiting are treated as seen.
+		expect(t.update([view("a", "needs-you")], 1)).toEqual([]);
+		expect(t.update([view("a", "needs-you")], 2)).toEqual([]);
+	});
+
+	it("does not re-alert after a failed poll", () => {
+		const t = new NeedsYouTracker(1);
+		t.update([], 0);
+		expect(ids(t.update([view("a", "needs-you")], 1))).toEqual(["a"]);
+		t.pollFailed();
+		expect(t.update([view("a", "needs-you")], 2)).toEqual([]);
+	});
+
 	it("tracks sessions independently", () => {
 		const t = new NeedsYouTracker(1);
 		t.update([view("a", "working"), view("b", "waiting")], 0);

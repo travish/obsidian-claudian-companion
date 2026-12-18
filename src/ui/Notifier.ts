@@ -12,7 +12,12 @@ export class Notifier {
 
 	constructor(private plugin: ClaudianCompanionPlugin) {}
 
-	/** Call after every store poll. */
+	/** Call when a store poll fails, so the failure isn't mistaken for consecutive observations. */
+	onPollFailed() {
+		this.tracker.pollFailed();
+	}
+
+	/** Call after every successful store poll. */
 	onSessionsChanged() {
 		const now = new Date();
 		// Always run the tracker so turning notifications on later doesn't alert for old sessions.

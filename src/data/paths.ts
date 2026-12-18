@@ -14,12 +14,24 @@ export function encodeProjectDir(cwd: string): string {
 	return cwd.replace(/[^a-zA-Z0-9]/g, "-");
 }
 
+/** A folder that doesn't exist (yet) is a genuinely empty listing, not a failure. */
+function isMissing(e: unknown): boolean {
+	const code = (e as NodeJS.ErrnoException)?.code;
+	return code === "ENOENT" || code === "ENOTDIR";
+}
+
+/**
+ * Subfolders of `dir`. Returns [] when `dir` doesn't exist; other errors
+ * (permissions, a network drive dropping out) are thrown so the store can
+ * tell a failed scan from an empty one.
+ */
 export async function listDirs(dir: string): Promise<string[]> {
 	try {
 		const entries = await fsp.readdir(dir, { withFileTypes: true });
 		return entries.filter((e) => e.isDirectory()).map((e) => join(dir, e.name));
-	} catch {
-		return [];
+	} catch (e) {
+		if (isMissing(e)) return [];
+		throw e;
 	}
 }
 
@@ -29,12 +41,14 @@ export interface FileInfo {
 	size: number;
 }
 
+/** Files in `dir` matching `test`. Same error rules as `listDirs`; a file vanishing mid-listing is skipped. */
 export async function listFiles(dir: string, test: (name: string) => boolean): Promise<FileInfo[]> {
 	let names: string[];
 	try {
 		names = await fsp.readdir(dir);
-	} catch {
-		return [];
+	} catch (e) {
+		if (isMissing(e)) return [];
+		throw e;
 	}
 	const out: FileInfo[] = [];
 	await Promise.all(

@@ -29,7 +29,8 @@ interface Tracked {
 /**
  * Watches Claude Code transcripts by polling (fs.watch is unreliable on
  * Windows and network drives) and keeps a parsed model per session.
- * Emits "changed" after any poll that read new data.
+ * Emits "changed" after every successful poll, and "poll-failed" when a poll
+ * could not read the transcripts (the previous sessions are kept).
  */
 export class SessionStore extends Events {
 	private tracked = new Map<string, Tracked>();
@@ -99,8 +100,11 @@ export class SessionStore extends Events {
 			this.recompute();
 			this.trigger("changed", changed);
 		} catch (e) {
+			// Log once per distinct error, not every poll, if a folder stays unreadable.
+			if (String(e) !== this.lastError) console.error("[claudian-companion] poll failed", e);
 			this.lastError = String(e);
-			console.error("[claudian-companion] poll failed", e);
+			// Listeners must not treat this as an (empty) snapshot; see NeedsYouTracker.pollFailed().
+			this.trigger("poll-failed", e);
 		} finally {
 			this.polling = false;
 		}
