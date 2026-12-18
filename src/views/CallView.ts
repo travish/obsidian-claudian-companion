@@ -8,7 +8,7 @@ import { duration, hue, relTime, sessionTitle, sumTokens, tokens, toolSummary } 
 import { CALL_VIEW, renderContextGauge, renderIndicators, stateBadge } from "./shared";
 import { contextUsage, overridesFrom } from "../data/models";
 import { AgentInspector } from "./AgentInspector";
-import { ScreenContext, renderTestSummary, renderToolBody } from "./screen";
+import { ScreenContext, callKey, renderTestSummary, renderToolBody } from "./screen";
 import { testSummary } from "../data/testSummary";
 
 const SPEAKING_MS = 8_000;
@@ -389,7 +389,7 @@ export class CallView extends ItemView {
 		const taskRunning = !!task && this.taskLive(v, task, now);
 		if (task && tail) this.followTail(v, task, tail, taskRunning);
 		const key = call
-			? `${v.model.id}:${call.id}:${call.end ?? "run"}:${forAgent ?? ""}:${picked ? "picked" : ""}` + (task ? `:task:${taskRunning}:${task.status ?? ""}` : "")
+			? `${v.model.id}:${callKey(call)}:${forAgent ?? ""}:${picked ? "picked" : ""}` + (task ? `:task:${taskRunning}:${task.status ?? ""}` : "")
 			: `${v.model.id}:none:${forAgent ?? ""}`;
 		const runningLabel = screen.querySelector(".cc-screen-elapsed");
 		if (key === this.screenKey) {

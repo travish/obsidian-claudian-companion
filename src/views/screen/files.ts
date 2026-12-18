@@ -19,8 +19,11 @@ export const write: ToolRenderer = (el, call) => {
 
 export const read: ToolRenderer = (el, call, ctx) => {
 	const path = str(call.input.file_path);
-	if ((call.image || call.imageNote || isImagePath(path)) && renderImage(el, call, ctx, path)) return;
-	if (call.result) el.createEl("pre", { cls: "cc-code", text: clipLines(call.result, 60) });
+	// A failed Read shows its error, even for an image file that exists in the vault.
+	const pictured = !call.isError && (call.image || call.imageNote || isImagePath(path)) && renderImage(el, call, ctx, path);
+	// Leave out the "[image]" placeholder once the image itself is shown, but keep any other text.
+	const text = pictured ? (call.result ?? "").split("\n").filter((l) => l !== "[image]").join("\n").trim() : call.result;
+	if (text) el.createEl("pre", { cls: pictured ? "cc-result" : "cc-code", text: clipLines(text, 60) });
 	else if (call.end === undefined) el.createDiv({ cls: "cc-muted", text: "running…" });
 };
 

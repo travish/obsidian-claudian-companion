@@ -8,7 +8,8 @@ export function isBrowserTool(name: string): boolean {
 
 /** "mcp__claude-in-chrome__navigate" → "navigate"; "browser_take_screenshot" → "take screenshot". */
 export function browserAction(name: string, input: Record<string, unknown>): string {
-	const base = name.slice(name.lastIndexOf("__") + 2).replace(/^browser_/i, "").replace(/_/g, " ");
+	const sep = name.lastIndexOf("__");
+	const base = (sep < 0 ? name : name.slice(sep + 2)).replace(/^browser_/i, "").replace(/_/g, " ");
 	const action = typeof input.action === "string" ? input.action.replace(/_/g, " ") : "";
 	return action && action !== base ? `${base}: ${action}` : base;
 }
@@ -31,7 +32,7 @@ export const browser: ToolRenderer = (el, call, ctx) => {
 			row.createSpan({ text: Array.isArray(v) ? v.map((x) => str(x)).join(", ") : clipLines(str(v), 6) });
 		}
 	}
-	const pictured = renderImage(el, call, ctx);
+	const pictured = !call.isError && renderImage(el, call, ctx);
 	// Screenshots usually come with a line of text; page reads with a lot.
 	if (call.result && call.result !== "[image]") el.createEl("pre", { cls: "cc-result", text: clipLines(call.result, pictured ? 6 : 60) });
 	else if (call.end === undefined) el.createDiv({ cls: "cc-muted", text: "running…" });

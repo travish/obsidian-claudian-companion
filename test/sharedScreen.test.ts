@@ -3,7 +3,7 @@ import { applyRecord, newSession } from "../src/data/transcript";
 import { testSummary, testSummaryText } from "../src/data/testSummary";
 import { IMAGES_KEPT, MAX_IMAGE_CHARS, imageDataUrl, safeUrl, webInfo, webSearchFromText } from "../src/data/toolResults";
 import { browserAction, isBrowserTool } from "../src/views/screen/browser";
-import { rendererFor } from "../src/views/screen";
+import { callKey, rendererFor, renderToolBody } from "../src/views/screen";
 
 const ts = (s: number) => new Date(Date.UTC(2026, 11, 18, 10, 0, s)).toISOString();
 const use = (id: string, name: string, input: Record<string, unknown>, s = 0) => ({
@@ -193,5 +193,97 @@ describe("shared screen renderers", () => {
 		expect(rendererFor("mcp__claude-in-chrome__navigate")).not.toBe(fallback);
 		expect(rendererFor("mcp__plugin_x__get_doc")).toBe(fallback);
 		expect(rendererFor("Bash")).toBe(rendererFor("PowerShell"));
+	});
+});
+
+/** Just enough of Obsidian's element helpers to run a renderer outside the app. */
+class FakeEl {
+	children: FakeEl[] = [];
+	text = "";
+	cls = "";
+	attr: Record<string, unknown> = {};
+	constructor(public tag = "div") {}
+	createEl(tag: string, o: { cls?: string; text?: string; href?: string; attr?: Record<string, unknown> } = {}) {
+		const el = new FakeEl(tag);
+		el.cls = o.cls ?? "";
+		el.text = o.text ?? "";
+		el.attr = { ...(o.attr ?? {}), ...(o.href ? { href: o.href } : {}) };
+		this.children.push(el);
+		return el;
+	}
+	createDiv(o = {}) { return this.createEl("div", o); }
+	createSpan(o = {}) { return this.createEl("span", o); }
+	appendChild(c: FakeEl) { this.children.push(c); return c; }
+	setText(t: string) { this.text = t; }
+	empty() { this.children = []; }
+	toggleClass() {}
+	all(): FakeEl[] { return this.children.flatMap((c) => [c, ...c.all()]); }
+}
+const ctx = (vaultImage?: string) => ({ link: () => new FakeEl("span") as unknown as HTMLElement, vaultImage: () => vaultImage });
+const render = (call: Record<string, unknown>, vaultImage?: string) => {
+	const el = new FakeEl();
+	renderToolBody(el as unknown as HTMLElement, { id: "x", agentId: "main", input: {}, start: 0, end: 1, ...call } as never, ctx(vaultImage));
+	return el.all();
+};
+
+describe("review follow-ups", () => {
+	it("doesn't treat inherited object properties as renderers", () => {
+		const fallback = rendererFor("SomethingNew");
+		expect(rendererFor("toString")).toBe(fallback);
+		expect(rendererFor("__proto__")).toBe(fallback);
+		expect(() => render({ name: "__proto__", input: { a: 1 } })).not.toThrow();
+	});
+
+	it("reads pytest -q's undecorated totals", () => {
+		expect(testSummary("..F.\n1 failed, 3 passed in 0.12s\n")).toMatchObject({ runner: "pytest", passed: 3, failed: 1 });
+		expect(testSummary("....\n4 passed in 0.05s\n")).toMatchObject({ runner: "pytest", passed: 4, failed: 0 });
+	});
+
+	it("doesn't report a go test -v run as green when a package failed to build", () => {
+		const out = "=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\nok  \texample.com/a\t0.01s\nFAIL\texample.com/b [build failed]\nFAIL\n";
+		const s = testSummary(out)!;
+		expect(s.failed).toBeGreaterThan(0);
+	});
+
+	it("takes mocha's failures and skips from the latest run only", () => {
+		const out = "  2 passing (5ms)\n  1 pending\n  1 failing\n\n  1) broke\n\n  4 passing (6ms)\n";
+		expect(testSummary(out)).toMatchObject({ runner: "mocha", passed: 4, failed: 0, skipped: 0 });
+	});
+
+	it("evicts the oldest images by time, not by the order transcripts are read", () => {
+		const m = newSession("s", "f", "d");
+		// Main transcript first: newer screenshots at 100+.
+		for (let i = 0; i < IMAGES_KEPT; i++) {
+			applyRecord(m, use("main" + i, "mcp__claude-in-chrome__computer", { action: "screenshot" }, 100 + i * 2));
+			applyRecord(m, result("main" + i, png(), 101 + i * 2));
+		}
+		// Then a sub-agent transcript with an older screenshot.
+		applyRecord(m, use("sub", "mcp__claude-in-chrome__computer", { action: "screenshot" }, 1), "agent-1");
+		applyRecord(m, result("sub", png(), 2), "agent-1");
+		for (let i = 0; i < IMAGES_KEPT; i++) expect(m.tools.get("main" + i)!.image).toBeDefined();
+		expect(m.tools.get("sub")!.image).toBeUndefined();
+	});
+
+	it("changes the screen key when a shown call's image is dropped", () => {
+		const call = { id: "x", agentId: "main", name: "Read", input: {}, start: 0, end: 1, image: { mediaType: "image/png", data: "AA==" } };
+		const before = callKey(call);
+		const after = callKey({ ...call, image: undefined, imageNote: "Only the newest 4 images are kept in memory." });
+		expect(after).not.toBe(before);
+	});
+
+	it("names built-in browser actions without an MCP prefix", () => {
+		expect(browserAction("browser_take_screenshot", {})).toBe("take screenshot");
+		expect(browserAction("browser_navigate", { url: "https://x" })).toBe("navigate");
+	});
+
+	it("shows a failed image Read's error, and text that came with an image", () => {
+		const failed = render({ name: "Read", input: { file_path: "C:\\vault\\a.png" }, isError: true, result: "File is too large" }, "app://local/a.png");
+		expect(failed.some((e) => e.tag === "img")).toBe(false);
+		expect(failed.some((e) => e.text.includes("File is too large"))).toBe(true);
+		const withText = render({ name: "Read", input: { file_path: "C:\\tmp\\b.png" }, result: "[image]\nNote: resized to 800px", image: { mediaType: "image/png", data: "AA==" } });
+		expect(withText.some((e) => e.tag === "img")).toBe(true);
+		expect(withText.some((e) => e.text.includes("resized to 800px"))).toBe(true);
+		const plain = render({ name: "Read", input: { file_path: "C:\\tmp\\c.png" }, result: "[image]", image: { mediaType: "image/png", data: "AA==" } });
+		expect(plain.some((e) => e.text.includes("[image]"))).toBe(false);
 	});
 });

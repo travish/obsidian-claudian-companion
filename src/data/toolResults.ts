@@ -38,6 +38,13 @@ export function keepImage(model: SessionModel, call: ToolCall, content: unknown)
 	const at = ids.indexOf(call.id);
 	if (at >= 0) ids.splice(at, 1);
 	ids.push(call.id);
+	// Sub-agent transcripts are read after the main one, so arrival order isn't time order:
+	// keep the ids sorted by when each result came, and drop the oldest.
+	const when = (id: string) => {
+		const c = id === call.id ? call : model.tools.get(id);
+		return c?.end ?? c?.start ?? 0;
+	};
+	ids.sort((a, b) => when(a) - when(b));
 	while (ids.length > IMAGES_KEPT) {
 		const old = model.tools.get(ids.shift() as string);
 		if (old?.image) {

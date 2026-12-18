@@ -28,12 +28,19 @@ const fallback: ToolRenderer = (el, call, ctx) => {
 	delete rest.file_path;
 	delete rest.path;
 	if (Object.keys(rest).length) el.createEl("pre", { cls: "cc-code", text: clipLines(JSON.stringify(rest, null, 2), 80) });
-	renderImage(el, call, ctx);
+	if (!call.isError) renderImage(el, call, ctx);
 	if (call.result !== "[image]" || !call.image) renderResult(el, call);
 };
 
 export function rendererFor(name: string): ToolRenderer {
-	return RENDERERS[name] ?? (isBrowserTool(name) ? browser : fallback);
+	// Own properties only: names such as "toString" or "__proto__" must not hit Object.prototype.
+	if (Object.prototype.hasOwnProperty.call(RENDERERS, name)) return RENDERERS[name];
+	return isBrowserTool(name) ? browser : fallback;
+}
+
+/** The parts of a call that change what the screen draws (the view rebuilds when this changes). */
+export function callKey(call: ToolCall): string {
+	return `${call.id}:${call.end ?? "run"}:${call.image ? "img" : ""}:${call.imageNote ?? ""}`;
 }
 
 /** Draw a tool call on the shared screen. */

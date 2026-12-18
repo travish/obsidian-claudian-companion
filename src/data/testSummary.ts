@@ -50,9 +50,9 @@ const jest: Parser = (text) => {
 	};
 };
 
-// pytest: "==== 3 failed, 10 passed, 1 skipped in 0.12s ====" (also "1 error", "no tests ran").
+// pytest: "==== 3 failed, 10 passed, 1 skipped in 0.12s ====", or undecorated with -q: "3 passed in 0.12s".
 const pytest: Parser = (text) => {
-	const m = lastMatch(/^=+ (\d+ [a-z]+(?:, \d+ [a-z]+)*) in [\d.]+s(?: \([^)]*\))? =+\s*$/gm, text);
+	const m = lastMatch(/^(?:=+ )?(\d+ [a-z]+(?:, \d+ [a-z]+)*) in [\d.]+s(?: \([^)]*\))?(?: =+)?\s*$/gm, text);
 	if (!m) return undefined;
 	return {
 		runner: "pytest",
@@ -72,13 +72,15 @@ const cargo: Parser = (text) => {
 };
 
 // go test: "--- PASS: TestX" lines with -v (top level only), else one "ok"/"FAIL" line per package.
+// A package that fails without a failing test (a build failure) counts by package, so it isn't hidden.
 const goTest: Parser = (text) => {
 	const tests = [...text.matchAll(/^--- (PASS|FAIL|SKIP): /gm)];
-	if (tests.length) {
-		const n = (s: string) => tests.filter((m) => m[1] === s).length;
+	const pkgs = [...text.matchAll(/^(ok|FAIL)[ \t]+\S+[ \t]+(?:[\d.]+s|\(cached\)|\[[^\]]+\])/gm)];
+	const failedPkgs = pkgs.filter((m) => m[1] === "FAIL").length;
+	const n = (s: string) => tests.filter((m) => m[1] === s).length;
+	if (tests.length && !(failedPkgs > 0 && n("FAIL") === 0)) {
 		return { runner: "go test", passed: n("PASS"), failed: n("FAIL"), skipped: n("SKIP"), unit: "tests" };
 	}
-	const pkgs = [...text.matchAll(/^(ok|FAIL)[ \t]+\S+[ \t]+(?:[\d.]+s|\(cached\)|\[[^\]]+\])/gm)];
 	if (!pkgs.length) return undefined;
 	return {
 		runner: "go test",
@@ -93,8 +95,10 @@ const goTest: Parser = (text) => {
 const mocha: Parser = (text) => {
 	const passing = lastMatch(/^\s*(\d+) passing\b/gm, text);
 	if (!passing) return undefined;
-	const failing = lastMatch(/^\s*(\d+) failing\s*$/gm, text);
-	const pending = lastMatch(/^\s*(\d+) pending\s*$/gm, text);
+	// Failing and pending totals follow the passing line: look only after the latest one.
+	const after = text.slice(passing.index + passing[0].length);
+	const failing = /^\s*(\d+) failing\s*$/m.exec(after);
+	const pending = /^\s*(\d+) pending\s*$/m.exec(after);
 	return {
 		runner: "mocha",
 		passed: Number(passing[1]),
