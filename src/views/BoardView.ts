@@ -23,6 +23,8 @@ export class BoardView extends ItemView {
 
 	async onOpen() {
 		this.registerEvent(this.plugin.store.on("changed", () => this.render()));
+		// Re-render on failures too, so the error banner shows (sessions keep their last known state).
+		this.registerEvent(this.plugin.store.on("poll-failed", () => this.render()));
 		this.render();
 	}
 
@@ -44,7 +46,7 @@ export class BoardView extends ItemView {
 			b.onclick = () => void this.revealClaudian();
 		}
 
-		if (store.lastError) root.createDiv({ cls: "cc-error", text: `Could not read sessions: ${store.lastError}` });
+		if (store.lastError) root.createDiv({ cls: "cc-error", text: `Could not read sessions; showing the last successful read. ${store.lastError}` });
 		if (views.length === 0) {
 			root.createDiv({
 				cls: "cc-empty",
@@ -90,6 +92,7 @@ export class BoardView extends ItemView {
 		if (this.plugin.settings.allProjects && v.model.cwd) meta.createSpan({ cls: "cc-muted", text: v.model.cwd });
 		renderIndicators(meta, v.indicators, now);
 
+		if (v.state === "needs-you" && v.reason) card.createDiv({ cls: "cc-card-reason", text: v.reason });
 		if (v.currentTool && v.state !== "done") {
 			const t = v.currentTool;
 			card.createDiv({

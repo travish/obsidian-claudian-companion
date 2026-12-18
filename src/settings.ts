@@ -1,5 +1,6 @@
 import { App, PluginSettingTab, Setting } from "obsidian";
 import type ClaudianCompanionPlugin from "./main";
+import { parseClock } from "./data/needsYou";
 
 export interface CompanionSettings {
 	claudeDir: string;
@@ -18,6 +19,14 @@ export interface CompanionSettings {
 	storedMessageChars: number;
 	/** Text kept per tool result when reading transcripts (0 = no limit). */
 	storedResultChars: number;
+	/** Alert when a session starts needing you. */
+	notifyEnabled: boolean;
+	/** Also send a desktop notification when Obsidian isn't focused. */
+	notifyDesktop: boolean;
+	quietHoursEnabled: boolean;
+	/** "HH:MM", local time. */
+	quietStart: string;
+	quietEnd: string;
 }
 
 type NumericKey = "feedPreviewChars" | "feedPreviewLines" | "storedMessageChars" | "storedResultChars";
@@ -35,6 +44,11 @@ export const DEFAULT_SETTINGS: CompanionSettings = {
 	feedPreviewLines: 3,
 	storedMessageChars: 2000,
 	storedResultChars: 6000,
+	notifyEnabled: true,
+	notifyDesktop: true,
+	quietHoursEnabled: false,
+	quietStart: "22:00",
+	quietEnd: "07:00",
 };
 
 export class CompanionSettingTab extends PluginSettingTab {
@@ -115,6 +129,57 @@ export class CompanionSettingTab extends PluginSettingTab {
 					await save();
 				}),
 			);
+
+		new Setting(containerEl).setName("Notifications").setHeading();
+		new Setting(containerEl)
+			.setName("Notify when a session needs you")
+			.setDesc("Shows a notice when an agent asks a question, wants a plan approved, is probably waiting for permission, or ends its turn with a question. Click it to open the live call.")
+			.addToggle((t) =>
+				t.setValue(s.notifyEnabled).onChange(async (v) => {
+					s.notifyEnabled = v;
+					await save();
+				}),
+			);
+		new Setting(containerEl)
+			.setName("Desktop notifications")
+			.setDesc("Also notify through your operating system when Obsidian isn't the focused window.")
+			.addToggle((t) =>
+				t.setValue(s.notifyDesktop).onChange(async (v) => {
+					s.notifyDesktop = v;
+					await save();
+				}),
+			);
+		new Setting(containerEl)
+			.setName("Quiet hours")
+			.setDesc("No notifications between these times (24-hour, local time). The status bar and board still update.")
+			.addToggle((t) =>
+				t.setValue(s.quietHoursEnabled).onChange(async (v) => {
+					s.quietHoursEnabled = v;
+					await save();
+				}),
+			)
+			.addText((t) => {
+				t.setPlaceholder("22:00").setValue(s.quietStart).onChange(async (v) => {
+					if (parseClock(v) === undefined) return;
+					s.quietStart = v.trim();
+					await save();
+				});
+				t.inputEl.size = 5;
+				t.inputEl.setAttr("aria-label", "Quiet hours start");
+			})
+			.addText((t) => {
+				t.setPlaceholder("07:00").setValue(s.quietEnd).onChange(async (v) => {
+					if (parseClock(v) === undefined) return;
+					s.quietEnd = v.trim();
+					await save();
+				});
+				t.inputEl.size = 5;
+				t.inputEl.setAttr("aria-label", "Quiet hours end");
+			});
+		new Setting(containerEl)
+			.setName("Test notification")
+			.setDesc("Send a sample alert to check how notifications look on this device.")
+			.addButton((b) => b.setButtonText("Send test").onClick(() => this.plugin.sendTestNotification()));
 
 		new Setting(containerEl).setName("Text limits").setHeading();
 		const num = (name: string, desc: string, key: NumericKey) =>
