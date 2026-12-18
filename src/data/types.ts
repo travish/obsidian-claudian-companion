@@ -16,6 +16,16 @@ export interface Agent {
 	firstActivity: number;
 	lastActivity: number;
 	finished: boolean;
+	/** Tool calls made by this agent, by tool name (Agent/Task spawns included). */
+	toolCounts: Record<string, number>;
+	/** Tool calls by this agent that returned an error. */
+	failedTools: number;
+	/** Ids of this agent's most recent tool calls, oldest first (see RECENT_TOOLS). */
+	recentToolIds: string[];
+	/** Sub-agents: first prompt in their own transcript (their brief), kept up to REPORT_CHARS. */
+	firstPrompt?: string;
+	/** Sub-agents: last text they said (their report once finished), kept up to REPORT_CHARS. */
+	lastSay?: string;
 }
 
 export interface ToolCall {
@@ -68,8 +78,12 @@ export interface SessionModel {
 	lastStopReason?: string | null;
 	/** Last text said by the main agent. */
 	lastSay?: string;
+	/** Last prompt the person typed (clipped to the message limit). */
+	lastPrompt?: string;
 	/** message ids already counted for tokens (usage repeats across split records). */
 	countedMessages: Set<string>;
+	/** Every tool_use id applied so far, kept even after the call itself is evicted, to ignore replays. */
+	seenToolIds: Set<string>;
 }
 
 /** Contents of ~/.claude/sessions/<pid>.json, for live CLI sessions. */

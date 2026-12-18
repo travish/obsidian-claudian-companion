@@ -4,6 +4,10 @@ import { Agent, DEFAULT_TEXT_LIMITS, MAIN_AGENT, SessionModel, TextLimits, ToolC
 
 /** Keep memory bounded on long sessions. */
 const MAX_EVENTS = 600;
+/** Tool calls remembered per agent for the inspector. */
+export const RECENT_TOOLS = 20;
+/** Characters kept of a sub-agent's final report (its spawn call's result), whatever the result limit. */
+export const REPORT_CHARS = 100_000;
 /** When first opening a big transcript, only read its tail. */
 export const INITIAL_TAIL_BYTES = 4 * 1024 * 1024;
 
@@ -92,11 +96,24 @@ export function newSession(id: string, file: string, projectDir: string, limits:
 		events: [],
 		lastActivity: 0,
 		countedMessages: new Set(),
+		seenToolIds: new Set(),
 	};
 }
 
 export function newAgent(id: string, name: string, isMain: boolean): Agent {
-	return { id, name, isMain, outputTokens: 0, contextTokens: 0, firstActivity: 0, lastActivity: 0, finished: false };
+	return {
+		id,
+		name,
+		isMain,
+		outputTokens: 0,
+		contextTokens: 0,
+		firstActivity: 0,
+		lastActivity: 0,
+		finished: false,
+		toolCounts: {},
+		failedTools: 0,
+		recentToolIds: [],
+	};
 }
 
 type Rec = Record<string, any>;
@@ -180,9 +197,14 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 				if (block?.type === "tool_result") {
 					const call = model.tools.get(block.tool_use_id);
 					if (call) {
+						const firstResult = call.end === undefined;
 						call.end = t || call.start;
 						call.isError = !!block.is_error;
-						call.result = clip(resultText(block.content), model.limits.resultChars);
+						// A spawn call's result is the sub-agent's final report: keep far more of it.
+						const limit = isAgentTool(call.name) ? REPORT_CHARS : model.limits.resultChars;
+						call.result = clip(resultText(block.content), limit);
+						const owner = model.agents.get(call.agentId);
+						if (owner && firstResult && call.isError) owner.failedTools++;
 					}
 				} else if (block?.type === "text" && typeof block.text === "string") {
 					promptText += (promptText ? "\n" : "") + block.text;
@@ -193,6 +215,8 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 		if (isMain) model.lastRole = "user";
 		if (promptText && !isInjected(promptText)) {
 			if (isMain && !model.firstPrompt) model.firstPrompt = promptText.slice(0, 200);
+			if (!isMain && agent.firstPrompt === undefined) agent.firstPrompt = clip(promptText, REPORT_CHARS);
+			if (isMain) model.lastPrompt = clip(promptText, model.limits.messageChars);
 			pushEvent(model, { kind: "prompt", agentId, ts: t, text: clip(promptText, model.limits.messageChars) });
 		}
 		return;
@@ -222,6 +246,7 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 		if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) {
 			const text = block.text.trim();
 			if (isMain) model.lastSay = text;
+			else agent.lastSay = clip(text, REPORT_CHARS);
 			pushEvent(model, { kind: "say", agentId, ts: t, text: clip(text, model.limits.messageChars) });
 		} else if (block?.type === "tool_use" && block.id) {
 			const call: ToolCall = {
@@ -231,6 +256,14 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 				input: (block.input ?? {}) as Record<string, unknown>,
 				start: t,
 			};
+			// A replayed record (e.g. a transcript re-read after truncation) must not replace the
+			// existing call: that would drop its result and let a replayed failure count twice.
+			// `seenToolIds` outlives eviction from `model.tools` (see pushEvent), so old calls stay deduplicated.
+			if (model.seenToolIds.has(call.id)) continue;
+			model.seenToolIds.add(call.id);
+			agent.toolCounts[call.name] = (agent.toolCounts[call.name] ?? 0) + 1;
+			agent.recentToolIds.push(call.id);
+			if (agent.recentToolIds.length > RECENT_TOOLS) agent.recentToolIds.shift();
 			model.tools.set(call.id, call);
 			pushEvent(model, { kind: "tool", agentId, ts: t, toolId: call.id });
 		}

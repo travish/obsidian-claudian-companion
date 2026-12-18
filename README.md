@@ -6,6 +6,12 @@ Claudian runs Claude Code through the Agent SDK, so every chat is written as a n
 
 - **Sessions board**: every recent session grouped by state: *Needs you*, *Working*, *Your turn*, *Idle*, *Done*. Each card shows the title, the current tool, output tokens (⚡), sub-agents (👥), and indicators: ⏳ tool running over a minute, 💤 quiet mid-turn, ✗ failed tool calls, ♻ repeating the same call.
 - **Live call**: the session as a call. The lead agent and its sub-agents appear as tiles in a tree, and whoever is talking gets the spotlight. A *shared screen* shows the current tool: terminal output for Bash/PowerShell, a diff for Edit/Write, file contents for Read, the todo list for TodoWrite. File paths in the vault are clickable. Below it, a ticker shows what was said.
+- **Agent inspector**: click an agent tile's ⓘ button (or double-click the tile) to open a detail panel:
+  - its model, start time, duration, output tokens and context size;
+  - its **brief** (the task it was given; for the lead, your latest prompt) and its **report** (a sub-agent's final result; for the lead, its last message), both rendered as Markdown in sections you can expand;
+  - the tools it used, with counts and failed calls, and its recent tool calls. Click one to show it on the shared screen, then **Back to live** to return.
+
+  A sub-agent's full report is kept (up to 100,000 characters) even when tool output is limited.
 - **Status bar**: live counts, which turn red when a session needs you.
 - **Notifications**: when a session starts needing you, a notice says which one and why (a question, a plan to approve, a likely permission prompt, or a turn that ended with a question). Click it, or use its **Open live call** button (reachable with the keyboard), to open that session in the live call. When Obsidian isn't the focused window you also get a desktop notification; clicking it brings Obsidian to the front, restoring it if minimized. Each session alerts once per wait, and quiet hours can silence alerts.
 
