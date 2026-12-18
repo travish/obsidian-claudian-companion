@@ -82,6 +82,8 @@ export interface SessionModel {
 	lastPrompt?: string;
 	/** message ids already counted for tokens (usage repeats across split records). */
 	countedMessages: Set<string>;
+	/** Every tool_use id applied so far, kept even after the call itself is evicted, to ignore replays. */
+	seenToolIds: Set<string>;
 }
 
 /** Contents of ~/.claude/sessions/<pid>.json, for live CLI sessions. */

@@ -124,3 +124,24 @@ describe("replayed records", () => {
 		expect(m.events.filter((e) => e.toolId === "b1")).toHaveLength(1);
 	});
 });
+
+describe("follow-up review fixes", () => {
+	it("counts the lead as running while the session is active, so its duration keeps counting", () => {
+		const m = sessionWithSubagent(); // lead's last activity at 1s
+		expect(agentDetails(m, "main", sec(60), true)!.running).toBe(true);
+		expect(agentDetails(m, "main", sec(60), true)!.durationMs).toBe(60_000);
+		expect(agentDetails(m, "main", sec(60), false)!.durationMs).toBe(1_000);
+	});
+
+	it("still ignores a replayed call after it was evicted from memory", () => {
+		const m = newSession("s", "f", "d");
+		applyRecord(m, use("old", "Bash", 0));
+		applyRecord(m, result("old", 1, "boom", true));
+		m.tools.delete("old"); // as pushEvent does for old, completed calls
+		applyRecord(m, use("old", "Bash", 0));
+		applyRecord(m, result("old", 1, "boom", true));
+		const d = agentDetails(m, "main", sec(2))!;
+		expect(d.totalTools).toBe(1);
+		expect(d.failedTools).toBe(1);
+	});
+});

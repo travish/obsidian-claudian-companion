@@ -15,6 +15,14 @@ export interface InspectorHost {
 
 type Section = "brief" | "report";
 
+/** Cheap content hash (FNV-1a), so a changed brief/report of the same length still triggers a rebuild. */
+function hash(s: string | undefined): string {
+	if (s === undefined) return "-";
+	let h = 2166136261;
+	for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+	return `${s.length}:${(h >>> 0).toString(36)}`;
+}
+
 /** Detail panel for one agent in the live call view (issue #2). */
 export class AgentInspector {
 	private key = "";
@@ -29,6 +37,11 @@ export class AgentInspector {
 		el.hide();
 	}
 
+	/** Move keyboard focus into the panel (its close button). */
+	focus() {
+		this.el.querySelector<HTMLElement>(".cc-inspector-close")?.focus();
+	}
+
 	clear() {
 		this.el.empty();
 		this.el.hide();
@@ -36,15 +49,15 @@ export class AgentInspector {
 		this.unloadMarkdown();
 	}
 
-	render(model: SessionModel, agentId: string, now: number) {
-		const d = agentDetails(model, agentId, now);
+	render(model: SessionModel, agentId: string, now: number, leadActive = false) {
+		const d = agentDetails(model, agentId, now, leadActive);
 		if (!d) return this.clear();
 		const a = d.agent;
 		const spawn = a.spawnToolUseId ? model.tools.get(a.spawnToolUseId) : undefined;
 		// Everything displayed except the ticking duration (updated in place below).
 		const key = [
 			model.id, a.id, a.name, a.type, a.model, a.finished, a.outputTokens, a.contextTokens, a.failedTools, d.startedAt,
-			d.running ? "" : d.durationMs, spawn?.end, d.brief?.length, d.report?.length, this.host.leadName(),
+			d.running, d.running ? "" : d.durationMs, spawn?.end, hash(d.brief), hash(d.report), this.host.leadName(),
 			d.tools.map((t) => `${t.name}:${t.count}`).join(","),
 			// Recent calls that are still in memory, with their status, so evicted or finished calls update.
 			d.recent.map((c) => `${c.id}:${c.end ?? ""}:${c.isError ? 1 : 0}`).join(","),

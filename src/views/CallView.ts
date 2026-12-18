@@ -81,10 +81,22 @@ export class CallView extends ItemView {
 		if (v) this.renderScreen(v, Date.now());
 	}
 
-	/** Open the inspector for an agent (from a tile's info button or a double-click). */
-	inspect(agentId: string | undefined) {
+	/**
+	 * Open (or, with undefined, close) the inspector. With `moveFocus`, keyboard focus follows:
+	 * into the panel when opening, back to the agent's ⓘ button when closing.
+	 */
+	inspect(agentId: string | undefined, moveFocus = false) {
+		const previous = this.inspectAgent;
 		this.inspectAgent = agentId;
 		this.render();
+		if (!moveFocus) return;
+		if (agentId) this.inspector.focus();
+		else if (previous) this.infoButton(previous)?.focus();
+	}
+
+	private infoButton(agentId: string): HTMLElement | undefined {
+		const tile = Array.from(this.els.stage.querySelectorAll<HTMLElement>(".cc-tile")).find((t) => t.dataset.agentId === agentId);
+		return tile?.querySelector<HTMLElement>(".cc-tile-info") ?? undefined;
 	}
 
 	async onOpen() {
@@ -107,7 +119,7 @@ export class CallView extends ItemView {
 				this.screenKey = "";
 				this.render();
 			},
-			close: () => this.inspect(undefined),
+			close: () => this.inspect(undefined, true),
 		});
 		this.registerEvent(this.plugin.store.on("changed", () => this.render()));
 		this.registerEvent(this.plugin.store.on("poll-failed", () => this.render()));
@@ -126,6 +138,9 @@ export class CallView extends ItemView {
 		const now = Date.now();
 		this.renderHeader(v, now);
 		const { stage, screen, ticker } = this.els;
+		// The stage is rebuilt on every refresh; remember a focused ⓘ button so keyboard focus survives.
+		const active = document.activeElement as HTMLElement | null;
+		const focusedInfo = active?.matches(".cc-tile-info") && stage.contains(active) ? active.closest<HTMLElement>(".cc-tile")?.dataset.agentId : undefined;
 		stage.empty();
 		if (!v) {
 			stage.createDiv({ cls: "cc-empty", text: "Nobody's on the call yet. Start a Claudian chat or a Claude Code session in this vault." });
@@ -137,7 +152,9 @@ export class CallView extends ItemView {
 			return;
 		}
 		this.renderStage(v, now);
-		if (this.inspectAgent && v.model.agents.has(this.inspectAgent)) this.inspector.render(v.model, this.inspectAgent, now);
+		if (focusedInfo) this.infoButton(focusedInfo)?.focus();
+		if (this.inspectAgent && v.model.agents.has(this.inspectAgent))
+			this.inspector.render(v.model, this.inspectAgent, now, v.state === "working" || v.state === "needs-you");
 		else this.inspector.clear();
 		this.renderScreen(v, now);
 		this.renderTicker(v);
@@ -248,7 +265,7 @@ export class CallView extends ItemView {
 		setIcon(info, "info");
 		info.onclick = (ev) => {
 			ev.stopPropagation(); // don't also toggle screen focus
-			this.inspect(this.inspectAgent === a.id ? undefined : a.id);
+			this.inspect(this.inspectAgent === a.id ? undefined : a.id, true);
 		};
 		info.ondblclick = (ev) => ev.stopPropagation();
 	}

@@ -96,6 +96,7 @@ export function newSession(id: string, file: string, projectDir: string, limits:
 		events: [],
 		lastActivity: 0,
 		countedMessages: new Set(),
+		seenToolIds: new Set(),
 	};
 }
 
@@ -257,7 +258,9 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 			};
 			// A replayed record (e.g. a transcript re-read after truncation) must not replace the
 			// existing call: that would drop its result and let a replayed failure count twice.
-			if (model.tools.has(call.id)) continue;
+			// `seenToolIds` outlives eviction from `model.tools` (see pushEvent), so old calls stay deduplicated.
+			if (model.seenToolIds.has(call.id)) continue;
+			model.seenToolIds.add(call.id);
 			agent.toolCounts[call.name] = (agent.toolCounts[call.name] ?? 0) + 1;
 			agent.recentToolIds.push(call.id);
 			if (agent.recentToolIds.length > RECENT_TOOLS) agent.recentToolIds.shift();

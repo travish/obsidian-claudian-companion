@@ -22,7 +22,11 @@ export interface AgentDetails {
 	recent: ToolCall[];
 }
 
-export function agentDetails(model: SessionModel, agentId: string, now: number): AgentDetails | undefined {
+/**
+ * @param leadActive whether the session is currently working (or waiting on you mid-turn); the
+ *   lead has no spawn call to tell, so the caller passes the session state.
+ */
+export function agentDetails(model: SessionModel, agentId: string, now: number, leadActive = false): AgentDetails | undefined {
 	const agent = model.agents.get(agentId);
 	if (!agent) return undefined;
 	const spawn = agent.spawnToolUseId ? model.tools.get(agent.spawnToolUseId) : undefined;
@@ -33,7 +37,7 @@ export function agentDetails(model: SessionModel, agentId: string, now: number):
 	if (agent.isMain) {
 		brief = model.lastPrompt;
 		report = model.lastSay;
-		running = false;
+		running = leadActive;
 	} else {
 		// Prefer the spawn call in the parent transcript; fall back to the sub-agent's own transcript,
 		// since the spawn call may be outside what was read of a very large parent transcript.
