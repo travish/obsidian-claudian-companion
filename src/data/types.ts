@@ -150,6 +150,20 @@ export interface SessionModel {
 	pendingTaskEnds: Map<string, { t: number; status?: string; summary?: string }>;
 	/** Ids of calls holding an image, oldest first (see IMAGES_KEPT). */
 	imageToolIds: string[];
+	/** The main agent's plan, as far as the transcript shows it (see data/plan.ts). */
+	plan?: SessionPlan;
+}
+
+/** A plan from plan mode. The plan file, when there is one, is newer than `text`. */
+export interface SessionPlan {
+	/** Plan text: ExitPlanMode's input or result, a plan file reference, or a Write to the plan file. */
+	text?: string;
+	/** The plan file the transcript names. */
+	path?: string;
+	/** When the transcript last showed the plan or a change to it. */
+	t: number;
+	/** ExitPlanMode was accepted. */
+	approved?: boolean;
 }
 
 /** Contents of ~/.claude/sessions/<pid>.json, for live CLI sessions. */

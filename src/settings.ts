@@ -30,6 +30,8 @@ export interface CompanionSettings {
 	quietEnd: string;
 	/** Context window overrides, one `model = tokens` per line (see data/models.ts). */
 	contextWindows: string;
+	/** Vault folder that "Save as note" writes plans to. */
+	planFolder: string;
 }
 
 type NumericKey = "feedPreviewChars" | "feedPreviewLines" | "storedMessageChars" | "storedResultChars";
@@ -53,6 +55,7 @@ export const DEFAULT_SETTINGS: CompanionSettings = {
 	quietStart: "22:00",
 	quietEnd: "07:00",
 	contextWindows: "",
+	planFolder: "Claude plans",
 };
 
 export class CompanionSettingTab extends PluginSettingTab {
@@ -211,6 +214,20 @@ export class CompanionSettingTab extends PluginSettingTab {
 			t.inputEl.rows = 3;
 			t.inputEl.setAttr("aria-label", "Context window overrides");
 		});
+
+		new Setting(containerEl).setName("Plans").setHeading();
+		new Setting(containerEl)
+			.setName("Plan folder")
+			.setDesc(`Where "Save as note" puts a session's plan, relative to the vault. Empty means the vault's top folder. Default "${DEFAULT_SETTINGS.planFolder}".`)
+			.addText((t) =>
+				t
+					.setPlaceholder(DEFAULT_SETTINGS.planFolder)
+					.setValue(s.planFolder)
+					.onChange(async (v) => {
+						s.planFolder = v;
+						await save();
+					}),
+			);
 
 		new Setting(containerEl).setName("Text limits").setHeading();
 		const num = (name: string, desc: string, key: NumericKey) =>

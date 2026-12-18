@@ -1,4 +1,7 @@
-import { ItemView, MarkdownRenderer, TFile, WorkspaceLeaf, setIcon } from "obsidian";
+import { Component, ItemView, MarkdownRenderer, Notice, TFile, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
+import { join } from "path";
+import { PlanLookup, newPlanLookup, occupiedPaths, planNote, planTitle, planViewKey, refreshPlanFile, safeFileName, uniqueNotePath } from "../data/plan";
+import type { SessionModel } from "../data/types";
 import type ClaudianCompanionPlugin from "../main";
 import { Agent, BackgroundTask, MAIN_AGENT, STATE_LABEL, SessionEvent, SessionView, ToolCall } from "../data/types";
 import { OutputTail } from "../data/taskOutput";
@@ -14,6 +17,8 @@ import { testSummary } from "../data/testSummary";
 const SPEAKING_MS = 8_000;
 const HIDE_FINISHED_MS = 2 * 60_000;
 const TICKER_LINES = 14;
+/** How often to look for a plan file named after the shown session, when the transcript names none. */
+const PLAN_SEARCH_MS = 10_000;
 
 interface CallState {
 	sessionId?: string;
@@ -39,7 +44,15 @@ export class CallView extends ItemView {
 	private shownTaskId?: string;
 	/** Feed lines the user expanded. Events live as long as the parsed session, so identity is stable. */
 	private expanded = new WeakSet<SessionEvent>();
-	private els!: { header: HTMLElement; stage: HTMLElement; inspector: HTMLElement; screen: HTMLElement; ticker: HTMLElement };
+	private els!: { header: HTMLElement; stage: HTMLElement; inspector: HTMLElement; plan: HTMLElement; screen: HTMLElement; ticker: HTMLElement };
+	/** Plan files by session id (see #7), and when one was last looked for. */
+	private plans = new Map<string, { lookup: PlanLookup; busy?: boolean }>();
+	/** A plan is being saved; further clicks wait for it. */
+	private savingPlan = false;
+	private planOpen = false;
+	private planKey = "";
+	/** Owns the rendered plan's Markdown children, replaced on each redraw. */
+	private planComponent?: Component;
 
 	constructor(leaf: WorkspaceLeaf, private plugin: ClaudianCompanionPlugin) {
 		super(leaf);
@@ -116,6 +129,7 @@ export class CallView extends ItemView {
 			header: root.createDiv({ cls: "cc-call-header" }),
 			stage: root.createDiv({ cls: "cc-stage" }),
 			inspector: root.createDiv(),
+			plan: root.createDiv({ cls: "cc-plan" }),
 			screen: root.createDiv({ cls: "cc-screen" }),
 			ticker: root.createDiv({ cls: "cc-ticker" }),
 		};
@@ -157,6 +171,7 @@ export class CallView extends ItemView {
 			screen.empty();
 			ticker.empty();
 			this.inspector.clear();
+			this.clearPlan();
 			this.screenKey = "";
 			this.tickerKey = "";
 			return;
@@ -166,6 +181,8 @@ export class CallView extends ItemView {
 		if (this.inspectAgent && v.model.agents.has(this.inspectAgent))
 			this.inspector.render(v.model, this.inspectAgent, now, v.state === "working" || v.state === "needs-you");
 		else this.inspector.clear();
+		this.refreshPlan(v);
+		this.renderPlan(v);
 		this.renderScreen(v, now);
 		this.renderTicker(v);
 	}
@@ -477,6 +494,140 @@ export class CallView extends ItemView {
 		}
 		if (force || !atBottom) ticker.scrollTop = scrollTop;
 		else ticker.scrollTop = ticker.scrollHeight;
+	}
+
+	private plansDir(): string {
+		return join(this.plugin.store.claudeDir, "plans");
+	}
+
+	/**
+	 * Read the session's plan file in the background: the file the transcript names (if it is in
+	 * the plans folder), else one named after the session. Redraws the plan when it changed.
+	 */
+	private refreshPlan(v: SessionView) {
+		const id = v.model.id;
+		let st = this.plans.get(id);
+		if (!st) this.plans.set(id, (st = { lookup: newPlanLookup() }));
+		if (st.busy) return;
+		const state = st;
+		state.busy = true;
+		void (async () => {
+			let changed = false;
+			try {
+				changed = await refreshPlanFile(state.lookup, this.plansDir(), id, v.model.plan?.path, Date.now(), PLAN_SEARCH_MS);
+			} catch {
+				// The plans folder couldn't be listed; the transcript's text is shown meanwhile.
+			} finally {
+				state.busy = false;
+			}
+			const cur = this.current();
+			if (changed && cur?.model.id === id) this.renderPlan(cur);
+		})();
+	}
+
+	private clearPlan() {
+		this.els.plan.empty();
+		this.els.plan.hide();
+		this.planKey = "";
+		if (this.planComponent) this.removeChild(this.planComponent);
+		this.planComponent = undefined;
+	}
+
+	/** The plan section: a collapsible header with the plan's title, and the plan as Markdown. */
+	private renderPlan(v: SessionView) {
+		const file = this.plans.get(v.model.id)?.lookup.file;
+		const fromFile = file?.text !== undefined;
+		const text = fromFile ? file!.text! : v.model.plan?.text;
+		if (!text?.trim()) {
+			if (this.planKey !== "none") {
+				this.clearPlan();
+				this.planKey = "none";
+			}
+			return;
+		}
+		const plan = v.model.plan;
+		const updated = fromFile ? file!.mtimeMs : plan?.t ?? 0;
+		const key = planViewKey(v.model.id, this.planOpen, fromFile ? file : undefined, plan, text);
+		if (key === this.planKey) return;
+		this.planKey = key;
+		const el = this.els.plan;
+		// Rebuilding replaces the buttons: keep keyboard focus on the one that had it.
+		const active = document.activeElement;
+		const refocus = active instanceof HTMLElement && el.contains(active) ? (active.matches(".cc-plan-save") ? ".cc-plan-save" : ".cc-plan-toggle") : undefined;
+		el.empty();
+		el.show();
+		if (this.planComponent) this.removeChild(this.planComponent);
+		this.planComponent = undefined;
+		const title = planTitle(text, sessionTitle(v));
+		const head = el.createDiv({ cls: "cc-plan-head" });
+		const toggle = head.createEl("button", {
+			cls: "cc-plan-toggle",
+			attr: { "aria-expanded": String(this.planOpen), "aria-label": this.planOpen ? "Hide the plan" : "Show the plan" },
+		});
+		setIcon(toggle.createSpan({ cls: "cc-plan-chevron" }), this.planOpen ? "chevron-down" : "chevron-right");
+		toggle.createSpan({ cls: "cc-plan-label", text: "Plan" });
+		toggle.createSpan({ cls: "cc-plan-title", text: title });
+		toggle.onclick = () => {
+			this.planOpen = !this.planOpen;
+			this.planKey = "";
+			const cur = this.current();
+			if (cur) this.renderPlan(cur);
+		};
+		if (plan?.approved) head.createSpan({ cls: "cc-plan-approved", text: "approved" });
+		if (updated) {
+			const d = new Date(updated);
+			const sameDay = d.toDateString() === new Date().toDateString();
+			const when = sameDay ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString();
+			head.createSpan({ cls: "cc-muted cc-plan-time", text: `updated ${when}`, attr: { title: d.toLocaleString() } });
+		}
+		const save = head.createEl("button", { cls: "cc-plan-save", text: "Save as note" });
+		save.disabled = this.savingPlan;
+		// Everything saved is taken now, with the text: a poll during the save mustn't mix in a newer state.
+		const approved = plan?.approved;
+		save.onclick = () => void this.savePlan(v.model, text, title, updated, approved, fromFile ? file!.path : plan?.path);
+		if (refocus) el.querySelector<HTMLElement>(refocus)?.focus();
+		if (!this.planOpen) return;
+		const body = el.createDiv({ cls: "cc-plan-body markdown-rendered" });
+		this.planComponent = this.addChild(new Component());
+		void MarkdownRenderer.render(this.app, text, body, "", this.planComponent);
+	}
+
+	/** Write the plan to a new note in the plan folder and open it. */
+	private async savePlan(model: SessionModel, text: string, title: string, updated: number, approved: boolean | undefined, planFile?: string) {
+		// Two saves at once could both pick the same free name.
+		if (this.savingPlan) return;
+		this.savingPlan = true;
+		const sessionId = model.id;
+		const project = model.cwd;
+		const setDisabled = (on: boolean) => {
+			const btn = this.els.plan.querySelector<HTMLButtonElement>(".cc-plan-save");
+			if (btn) btn.disabled = on;
+		};
+		setDisabled(true);
+		try {
+			const folder = normalizePath(this.plugin.settings.planFolder.trim() || "/").replace(/^\/+|\/+$/g, "");
+			const adapter = this.app.vault.adapter;
+			if (folder && !(await adapter.exists(folder))) await this.app.vault.createFolder(folder);
+			// Ask the disk, not the vault index: it also sees hidden folders, and names that differ only in case.
+			const taken = occupiedPaths(await adapter.list(folder || "/"));
+			const path = uniqueNotePath(folder, safeFileName(title), (p) => taken.has(p.toLowerCase()));
+			const note = planNote(text, {
+				title,
+				sessionId,
+				updated: updated || Date.now(),
+				project,
+				approved,
+				planFile,
+			});
+			const file = await this.app.vault.create(path, note);
+			new Notice(`Plan saved to ${path}`);
+			await this.app.workspace.getLeaf("tab").openFile(file);
+		} catch (e) {
+			new Notice(`Couldn't save the plan: ${(e as Error).message}`);
+		} finally {
+			this.savingPlan = false;
+			setDisabled(false);
+		}
 	}
 
 	/** The vault-relative path of an absolute path inside the vault, or undefined. */
