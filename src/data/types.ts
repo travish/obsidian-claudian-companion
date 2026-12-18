@@ -1,3 +1,4 @@
+import type { TestSummary } from "./testSummary";
 export const MAIN_AGENT = "main";
 
 export interface Agent {
@@ -39,6 +40,37 @@ export interface ToolCall {
 	isError?: boolean;
 	/** Set when the call started a background command (see BackgroundTask). */
 	taskId?: string;
+	/** First image in the result (screenshots, image Reads); kept for the newest few calls only (see IMAGES_KEPT). */
+	image?: ToolImage;
+	/** Why the result's image isn't shown (too large, unsupported, no longer kept). */
+	imageNote?: string;
+	/** WebFetch/WebSearch details from the tool result. */
+	web?: WebInfo;
+	/** Shell calls: pass/fail counts when the output came from a known test runner. */
+	tests?: TestSummary;
+}
+
+export interface ToolImage {
+	mediaType: string;
+	/** Base64 data. */
+	data: string;
+}
+
+export interface WebLink {
+	title: string;
+	url: string;
+}
+
+export interface WebInfo {
+	/** WebFetch: HTTP status code and text. */
+	code?: number;
+	status?: string;
+	/** WebFetch: size of the fetched page. */
+	bytes?: number;
+	/** WebSearch: result links. */
+	links?: WebLink[];
+	/** WebSearch: the summary written from the results. */
+	summary?: string;
 }
 
 /**
@@ -116,6 +148,8 @@ export interface SessionModel {
 	 * parent's TaskStop or notification can precede the sub-agent record that started the task.
 	 */
 	pendingTaskEnds: Map<string, { t: number; status?: string; summary?: string }>;
+	/** Ids of calls holding an image, oldest first (see IMAGES_KEPT). */
+	imageToolIds: string[];
 }
 
 /** Contents of ~/.claude/sessions/<pid>.json, for live CLI sessions. */

@@ -1,4 +1,4 @@
-import { ItemView, MarkdownRenderer, WorkspaceLeaf, setIcon } from "obsidian";
+import { ItemView, MarkdownRenderer, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import type ClaudianCompanionPlugin from "../main";
 import { Agent, BackgroundTask, MAIN_AGENT, STATE_LABEL, SessionEvent, SessionView, ToolCall } from "../data/types";
 import { OutputTail } from "../data/taskOutput";
@@ -8,11 +8,12 @@ import { duration, hue, relTime, sessionTitle, sumTokens, tokens, toolSummary } 
 import { CALL_VIEW, renderContextGauge, renderIndicators, stateBadge } from "./shared";
 import { contextUsage, overridesFrom } from "../data/models";
 import { AgentInspector } from "./AgentInspector";
+import { ScreenContext, renderTestSummary, renderToolBody } from "./screen";
+import { testSummary } from "../data/testSummary";
 
 const SPEAKING_MS = 8_000;
 const HIDE_FINISHED_MS = 2 * 60_000;
 const TICKER_LINES = 14;
-const SCREEN_MAX_LINES = 400;
 
 interface CallState {
 	sessionId?: string;
@@ -346,6 +347,8 @@ export class CallView extends ItemView {
 		else out.createSpan({ cls: "cc-muted", text: tail.error ? "" : tail.attempted ? "(no output yet)" : "Reading output…" });
 		if (tail.error) out.createDiv({ cls: "cc-task-error", text: `Can't read the output: ${tail.error}` });
 		if (atEnd || force) out.scrollTop = out.scrollHeight;
+		const summary = this.els.screen.querySelector<HTMLElement>(".cc-test-summary");
+		if (summary) renderTestSummary(summary, testSummary(tail.text));
 	}
 
 	/** Forget readers for tasks the shown session no longer has. */
@@ -420,7 +423,12 @@ export class CallView extends ItemView {
 				this.render();
 			};
 		}
-		renderToolBody(screen.createDiv({ cls: "cc-screen-body" + (call.isError ? " is-error" : "") }), call, (p) => this.fileLink(p), task ? { running: taskRunning } : undefined);
+		const ctx: ScreenContext = {
+			link: (p) => this.fileLink(p),
+			vaultImage: (p) => this.vaultImage(p),
+			background: task ? { running: taskRunning } : undefined,
+		};
+		renderToolBody(screen.createDiv({ cls: "cc-screen-body" + (call.isError ? " is-error" : "") }), call, ctx);
 		const outEl = screen.querySelector<HTMLElement>(".cc-task-output");
 		if (outEl && task) outEl.dataset.path = task.outputPath;
 		if (tail) this.showTail(tail, true);
@@ -471,13 +479,25 @@ export class CallView extends ItemView {
 		else ticker.scrollTop = ticker.scrollHeight;
 	}
 
-	/** Make an absolute path inside the vault into a clickable link. */
-	private fileLink(path: string): HTMLElement {
+	/** The vault-relative path of an absolute path inside the vault, or undefined. */
+	private vaultRelative(path: string): string | undefined {
 		const base = this.plugin.vaultPath.replace(/\\/g, "/").replace(/\/$/, "");
 		const norm = path.replace(/\\/g, "/");
+		return base && norm.toLowerCase().startsWith(base.toLowerCase() + "/") ? norm.slice(base.length + 1) : undefined;
+	}
+
+	/** A resource URL for an image file in the vault, so it is shown without keeping a copy. */
+	private vaultImage(path: string): string | undefined {
+		const rel = this.vaultRelative(path);
+		const file = rel ? this.app.vault.getAbstractFileByPath(rel) : null;
+		return file instanceof TFile ? this.app.vault.getResourcePath(file) : undefined;
+	}
+
+	/** Make an absolute path inside the vault into a clickable link. */
+	private fileLink(path: string): HTMLElement {
 		const el = createSpan({ cls: "cc-path", text: path });
-		if (base && norm.toLowerCase().startsWith(base.toLowerCase() + "/")) {
-			const rel = norm.slice(base.length + 1);
+		const rel = this.vaultRelative(path);
+		if (rel) {
 			el.addClass("cc-link");
 			el.onclick = (ev) => {
 				ev.stopPropagation();
@@ -486,79 +506,6 @@ export class CallView extends ItemView {
 		}
 		return el;
 	}
-}
-
-function str(v: unknown): string {
-	return typeof v === "string" ? v : v === undefined ? "" : JSON.stringify(v, null, 2);
-}
-
-function clipLines(s: string, n = SCREEN_MAX_LINES): string {
-	const lines = s.split("\n");
-	return lines.length > n ? lines.slice(0, n).join("\n") + `\n… ${lines.length - n} more lines` : s;
-}
-
-function diffBlock(parent: HTMLElement, oldText: string, newText: string) {
-	const pre = parent.createEl("pre", { cls: "cc-diff" });
-	for (const l of clipLines(oldText, SCREEN_MAX_LINES / 2).split("\n")) pre.createDiv({ cls: "cc-del", text: "- " + l });
-	for (const l of clipLines(newText, SCREEN_MAX_LINES / 2).split("\n")) pre.createDiv({ cls: "cc-add", text: "+ " + l });
-}
-
-/** `background`: the call started a background command; its output is filled in by the caller. */
-export function renderToolBody(el: HTMLElement, call: ToolCall, link: (path: string) => HTMLElement, background?: { running: boolean }) {
-	const i = call.input;
-	const path = str(i.file_path || i.notebook_path || i.path);
-	if (path) el.createDiv({ cls: "cc-screen-path" }).appendChild(link(path));
-	switch (call.name) {
-		case "Bash":
-		case "PowerShell": {
-			const term = el.createEl("pre", { cls: "cc-terminal" });
-			if (i.description) term.createDiv({ cls: "cc-muted", text: `# ${str(i.description)}` });
-			term.createDiv({ cls: "cc-cmd", text: (call.name === "PowerShell" ? "PS> " : "$ ") + str(i.command) });
-			if (background) {
-				term.createDiv({ cls: "cc-task-output", attr: { "aria-live": "off", tabindex: "0", "aria-label": "Command output" } });
-				if (background.running) term.createDiv({ cls: "cc-cursor", text: "▌" });
-			} else if (call.result !== undefined) term.createDiv({ text: clipLines(call.result) });
-			else term.createDiv({ cls: "cc-cursor", text: "▌" });
-			return;
-		}
-		case "Edit":
-			diffBlock(el, str(i.old_string), str(i.new_string));
-			break;
-		case "MultiEdit":
-			for (const e of (Array.isArray(i.edits) ? i.edits : []) as Record<string, unknown>[]) diffBlock(el, str(e.old_string), str(e.new_string));
-			break;
-		case "Write": {
-			const pre = el.createEl("pre", { cls: "cc-diff" });
-			for (const l of clipLines(str(i.content)).split("\n")) pre.createDiv({ cls: "cc-add", text: "+ " + l });
-			break;
-		}
-		case "Read":
-			if (call.result) el.createEl("pre", { cls: "cc-code", text: clipLines(call.result, 60) });
-			return;
-		case "TodoWrite": {
-			const list = el.createEl("ul", { cls: "cc-todos" });
-			for (const t of (Array.isArray(i.todos) ? i.todos : []) as Record<string, unknown>[]) {
-				const status = str(t.status);
-				list.createEl("li", {
-					cls: `cc-todo-${status}`,
-					text: `${status === "completed" ? "☑" : status === "in_progress" ? "▶" : "☐"} ${str(t.content || t.subject)}`,
-				});
-			}
-			return;
-		}
-		case "Grep":
-		case "Glob":
-			el.createDiv({ cls: "cc-cmd", text: `${call.name} ${str(i.pattern)}` });
-			break;
-		default: {
-			const rest = { ...i };
-			delete rest.file_path;
-			delete rest.path;
-			if (Object.keys(rest).length) el.createEl("pre", { cls: "cc-code", text: clipLines(JSON.stringify(rest, null, 2), 80) });
-		}
-	}
-	if (call.result) el.createEl("pre", { cls: "cc-result", text: clipLines(call.result, 80) });
-	else if (call.end === undefined) el.createDiv({ cls: "cc-muted", text: "running…" });
 }
 
 /** Original avatar: a rounded "screen-face" with eyes and a mouth that moves when the agent talks. */
