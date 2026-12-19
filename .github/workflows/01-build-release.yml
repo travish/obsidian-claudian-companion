@@ -116,9 +116,10 @@ jobs:
       # Step: Point the Release PR at main
       # Purpose: The Release PR is merged into 'main'. The PR is looked up by its branch, not
       #          from the step output, so it also goes back to 'main' on a run that changed nothing.
+      #          It runs only when every step before it succeeded: after a failure the PR stays on
+      #          'preview', where it can't be merged into 'main' by mistake and the next run updates it.
       # ----------------------------------------------------------------------------------------------------------------
       - name: Retarget Release PR to Main
-        if: ${{ always() }}
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
         run: |

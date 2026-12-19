@@ -1,6 +1,6 @@
 import { Component, ItemView, MarkdownRenderer, Notice, TFile, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
 import { join } from "path";
-import { PlanLookup, newPlanLookup, occupiedPaths, planNote, planTitle, planViewKey, refreshPlanFile, safeFileName, uniqueNotePath } from "../data/plan";
+import { PlanLookup, newPlanLookup, occupiedPaths, planNote, planTitle, planViewKey, refreshPlanFile, safeFileName, uniqueNotePath, vaultFolder } from "../data/plan";
 import type { SessionModel } from "../data/types";
 import type ClaudianCompanionPlugin from "../main";
 import { Agent, BackgroundTask, MAIN_AGENT, STATE_LABEL, SessionEvent, SessionView, ToolCall } from "../data/types";
@@ -605,7 +605,12 @@ export class CallView extends ItemView {
 		};
 		setDisabled(true);
 		try {
-			const folder = normalizePath(this.plugin.settings.planFolder.trim() || "/").replace(/^\/+|\/+$/g, "");
+			const setting = vaultFolder(this.plugin.settings.planFolder);
+			if (setting === undefined) {
+				new Notice("Couldn't save the plan: the plan folder setting must be a folder inside the vault.");
+				return;
+			}
+			const folder = setting && normalizePath(setting);
 			const adapter = this.app.vault.adapter;
 			if (folder && !(await adapter.exists(folder))) await this.app.vault.createFolder(folder);
 			// Ask the disk, not the vault index: it also sees hidden folders, and names that differ only in case.
