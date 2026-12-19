@@ -170,12 +170,13 @@ describe("ReplayPlayer", () => {
 		expect(p.seek(tl.duration).agents.get("x")!.finished).toBe(true);
 	});
 
-	it("gives the clock time at a position, stopping at the next record", () => {
+	it("gives the clock time at a position, running through a shortened pause up to the next record", () => {
 		const tl = buildTimeline(src([user("Go", 0), say("Later", 3600)]));
 		const p = new ReplayPlayer(tl, init);
 		expect(p.clockAt(0)).toBe(T0);
-		expect(p.clockAt(2000)).toBe(T0 + 2000);
+		expect(p.clockAt(GAP_CAP_MS / 2)).toBe(T0 + 1_800_000);
 		expect(p.clockAt(GAP_CAP_MS)).toBe(T0 + 3_600_000);
+		expect(p.clockAt(GAP_CAP_MS + 2000)).toBe(T0 + 3_602_000); // after the last record, normal speed
 		expect(p.clockAt(-1)).toBe(T0);
 	});
 

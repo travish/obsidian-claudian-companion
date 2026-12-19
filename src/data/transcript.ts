@@ -2,7 +2,7 @@ import { promises as fsp } from "fs";
 import { isMissing } from "./paths";
 import { keepImage, webInfo } from "./toolResults";
 import { testSummary } from "./testSummary";
-import { planFromAttachment, planFromResult, planFromToolUse } from "./plan";
+import { planFromAttachment, planFromFileResult, planFromResult, planFromToolUse } from "./plan";
 import { Agent, DEFAULT_TEXT_LIMITS, MAIN_AGENT, SessionModel, TextLimits, TITLE_RANK, TitleSource, ToolCall } from "./types";
 
 /** Keep memory bounded on long sessions. */
@@ -422,6 +422,8 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 						if (web) call.web = web;
 						if (extra) applyTaskResult(model, call, extra, t);
 						if (isMain && call.name === "ExitPlanMode") planFromResult(model, extra, call.isError, t);
+						// Only once: a re-read result mustn't apply an edit twice.
+						else if (isMain && firstResult) planFromFileResult(model, call.name, call.input, call.isError, t);
 					}
 				}
 			}

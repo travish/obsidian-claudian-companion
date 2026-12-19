@@ -256,4 +256,5 @@
 .cc-replay-legend-item { display: inline-flex; align-items: center; gap: 4px; }
 .cc-replay-markers button.cc-replay-marker { padding: 0; min-width: 0; height: 8px; border: none; box-shadow: none; }
 .cc-replay-caption { font-size: var(--font-ui-smaller); color: var(--text-muted); min-height: 1em; }
-.cc-replay-caption:empty { display: none; }
+/* Kept rendered when empty (only collapsed), so screen readers announce its first text. */
+.cc-replay-caption:empty { min-height: 0; }

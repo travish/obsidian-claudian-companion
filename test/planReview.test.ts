@@ -23,6 +23,7 @@ describe("plan review follow-ups", () => {
 		applyRecord(m, use("p1", "ExitPlanMode", { plan: "# Old", planFilePath: A }, 1));
 		applyRecord(m, result("p1", 2, { plan: "# Old", filePath: A }));
 		applyRecord(m, use("w1", "Write", { file_path: A, content: "# New draft" }, 10));
+		applyRecord(m, result("w1", 10));
 		// The transcript is re-read: the old result comes again, the Write is deduplicated.
 		applyRecord(m, result("p1", 2, { plan: "# Old", filePath: A }));
 		expect(m.plan).toMatchObject({ text: "# New draft", t: Date.parse(ts(10)) });
@@ -42,12 +43,15 @@ describe("plan review follow-ups", () => {
 	it("doesn't take a project's own plans folder for the session plan", () => {
 		const m = newSession("s1", "f", "d");
 		applyRecord(m, use("w1", "Write", { file_path: "/project/plans/roadmap.md", content: "# Roadmap" }, 1));
+		applyRecord(m, result("w1", 1));
 		applyRecord(m, use("e1", "Edit", { file_path: "/project/plans/roadmap.md", old_string: "a", new_string: "b" }, 2));
+		applyRecord(m, result("e1", 2));
 		expect(m.plan).toBeUndefined();
 		// A plan file named by Claude itself (even outside a .claude folder) is followed.
 		const custom = "/work/claude-config/plans/x-of-s1.md";
 		applyRecord(m, attachment({ type: "plan_mode", planFilePath: custom, planExists: false }, 3));
 		applyRecord(m, use("w2", "Write", { file_path: custom, content: "# Custom" }, 4));
+		applyRecord(m, result("w2", 4));
 		expect(m.plan).toMatchObject({ path: custom, text: "# Custom" });
 	});
 

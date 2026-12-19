@@ -38,6 +38,8 @@ export interface PlanChange {
 	approved?: boolean;
 	/** The plan is being drafted again (written, edited, resubmitted): it isn't approved until accepted. */
 	draft?: boolean;
+	/** The file's whole content after a write or edit: kept even when blank (the plan was emptied). */
+	exact?: boolean;
 }
 
 /**
@@ -57,7 +59,8 @@ export function notePlan(model: SessionModel, t: number, change: PlanChange): vo
 		plan.text = undefined;
 		plan.approved = undefined;
 	}
-	if (text) plan.text = text.length > PLAN_CHARS ? text.slice(0, PLAN_CHARS) + "\n…" : text;
+	const set = text ?? (change.exact && typeof change.text === "string" ? change.text : undefined);
+	if (set !== undefined) plan.text = set.length > PLAN_CHARS ? set.slice(0, PLAN_CHARS) + "\n…" : set;
 	if (path) plan.path = path;
 	if (change.draft) plan.approved = undefined;
 	if (change.approved !== undefined) plan.approved = change.approved;
@@ -74,19 +77,44 @@ export function planFromAttachment(model: SessionModel, att: Rec | undefined, t:
 	});
 }
 
-/** Plan news in a main-agent tool call: ExitPlanMode's input, or a Write or Edit of the plan file. */
+const FILE_TOOLS = new Set(["Write", "Edit", "MultiEdit"]);
+
+/** Whether a Write or Edit is of the plan file: the known one, or a file in a Claude folder's plans (not a project's own plans/). */
+function planFileOf(model: SessionModel, input: Rec): { path: string; known: boolean } | undefined {
+	const path = input.file_path;
+	if (typeof path !== "string") return undefined;
+	const known = !!model.plan?.path && samePath(path, model.plan.path);
+	return known || inClaudePlans(path) ? { path, known } : undefined;
+}
+
+/**
+ * Plan news in a main-agent tool call: ExitPlanMode's input, or a Write or Edit of the plan file.
+ * A write or edit only marks the plan as being drafted here: its text changes once it succeeds (planFromFileResult).
+ */
 export function planFromToolUse(model: SessionModel, name: string, input: Rec, t: number): void {
 	if (name === "ExitPlanMode") notePlan(model, t, { text: input.plan, path: input.planFilePath, draft: true });
-	else if (name === "Write" || name === "Edit" || name === "MultiEdit") {
-		const path = input.file_path;
-		// Only the known plan file, or a file in a Claude folder's plans: a project's own plans/ folder isn't one.
-		const known = typeof path === "string" && !!model.plan?.path && samePath(path, model.plan.path);
-		if (!known && !inClaudePlans(path)) return;
-		// An Edit of the plan text we have is applied to it, so a replay (which can't read the file as it
-		// was then) shows the edited plan. The live view reads the file itself.
-		const edited = name === "Write" ? input.content : known && model.plan?.text ? applyPlanEdits(model.plan.text, name === "Edit" ? [input] : input.edits) : undefined;
-		notePlan(model, t, { path, text: edited, draft: true });
+	else if (FILE_TOOLS.has(name)) {
+		const file = planFileOf(model, input);
+		if (file) notePlan(model, t, { path: file.path, draft: true });
 	}
+}
+
+/**
+ * A successful Write or Edit of the plan file: its new text. An edit is applied to the plan text we
+ * have, so a replay (which can't read the file as it was then) shows the edited plan; the live view
+ * reads the file itself. A failed call changed nothing.
+ */
+export function planFromFileResult(model: SessionModel, name: string, input: Rec, isError: boolean, t: number): void {
+	if (isError || !FILE_TOOLS.has(name)) return;
+	const file = planFileOf(model, input);
+	if (!file) return;
+	const text =
+		name === "Write"
+			? input.content
+			: file.known && typeof model.plan?.text === "string"
+				? applyPlanEdits(model.plan.text, name === "Edit" ? [input] : input.edits)
+				: undefined;
+	notePlan(model, t, { path: file.path, text, exact: typeof text === "string" });
 }
 
 /**

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { applyRecord, MAX_EVENTS, newSession } from "../src/data/transcript";
 import { applyPlanEdits } from "../src/data/plan";
+import { DEFAULT_CLASSIFY } from "../src/data/state";
 import { DEFAULT_TEXT_LIMITS } from "../src/data/types";
-import { MAX_SNAPSHOTS, ReplayPlayer, ReplaySource, SNAPSHOT_EVERY, buildTimeline } from "../src/data/replay";
+import { MAX_SNAPSHOTS, ReplayPlayer, ReplaySource, SNAPSHOT_EVERY, buildTimeline, replayView, stepMarker } from "../src/data/replay";
 
 // Review follow-ups for #49.
 const T0 = Date.parse("2026-12-19T10:00:00Z");
@@ -14,7 +15,7 @@ const assistant = (content: unknown[], s: number, stop: string | null = "end_tur
 	message: { id, role: "assistant", content, stop_reason: stop, usage: { input_tokens: 1, output_tokens: 1 } },
 });
 const toolUse = (id: string, name: string, input: Record<string, unknown>, s: number) => assistant([{ type: "tool_use", id, name, input }], s, "tool_use", "m-" + id);
-const toolResult = (id: string, s: number) => user([{ type: "tool_result", tool_use_id: id, content: "ok" }], s);
+const toolResult = (id: string, s: number, isError = false) => user([{ type: "tool_result", tool_use_id: id, content: "ok", is_error: isError }], s);
 const say = (text: string, s: number) => assistant([{ type: "text", text }], s);
 const src = (main: unknown[], subs: ReplaySource["subs"] = []): ReplaySource => ({ main, subs, bytes: 0 });
 const init = { id: "s1", file: "f", projectDir: "d", limits: DEFAULT_TEXT_LIMITS, leadName: "Lead" };
@@ -127,7 +128,71 @@ describe("plan edits", () => {
 		const m = newSession("s1", "f", "d");
 		const rec = (name: string, input: Record<string, unknown>, s: number) => toolUse("t" + s, name, { file_path: FILE, ...input }, s);
 		applyRecord(m, rec("Write", { content: "# One\n- x" }, 1));
+		applyRecord(m, toolResult("t1", 1));
 		applyRecord(m, rec("MultiEdit", { edits: [{ old_string: "One", new_string: "Two" }, { old_string: "- x", new_string: "- y" }] }, 2));
+		applyRecord(m, toolResult("t2", 2));
 		expect(m.plan!.text).toBe("# Two\n- y");
+	});
+
+	it("change the plan only once the call succeeds, and only once", () => {
+		const FILE = "C:\\Users\\me\\.claude\\plans\\p.md";
+		const m = newSession("s1", "f", "d");
+		const rec = (id: string, name: string, input: Record<string, unknown>, s: number) => toolUse(id, name, { file_path: FILE, ...input }, s);
+		applyRecord(m, rec("w", "Write", { content: "# One" }, 1));
+		expect(m.plan!.text).toBeUndefined(); // not written yet
+		applyRecord(m, toolResult("w", 1));
+		applyRecord(m, rec("e1", "Edit", { old_string: "One", new_string: "Two" }, 2));
+		applyRecord(m, toolResult("e1", 2, true)); // failed: the file is unchanged
+		expect(m.plan!.text).toBe("# One");
+		applyRecord(m, rec("w2", "Write", { content: "# Bad" }, 3));
+		applyRecord(m, toolResult("w2", 3, true));
+		expect(m.plan!.text).toBe("# One");
+		applyRecord(m, rec("e2", "Edit", { old_string: "One", new_string: "One One" }, 4));
+		applyRecord(m, toolResult("e2", 4));
+		applyRecord(m, toolResult("e2", 4)); // the transcript re-read: not applied again
+		expect(m.plan!.text).toBe("# One One");
+	});
+
+	it("can empty the plan", () => {
+		const FILE = "C:\\Users\\me\\.claude\\plans\\p.md";
+		const m = newSession("s1", "f", "d");
+		applyRecord(m, toolUse("w", "Write", { file_path: FILE, content: "# One" }, 1));
+		applyRecord(m, toolResult("w", 1));
+		applyRecord(m, toolUse("e", "Edit", { file_path: FILE, old_string: "# One", new_string: "" }, 2));
+		applyRecord(m, toolResult("e", 2));
+		expect(m.plan!.text).toBe("");
+	});
+});
+
+describe("the replay clock", () => {
+	it("runs through a shortened pause, so a call waiting through it is seen waiting", () => {
+		// A Read with no result for 30 s (shortened to 5 s): halfway through, 15 s have passed.
+		const tl = buildTimeline(src([user("Go", 0), toolUse("r", "Read", { file_path: "a" }, 1), toolResult("r", 31), say("Done", 32)]));
+		const p = new ReplayPlayer(tl, init);
+		const call = tl.entries[1].at;
+		expect(p.clockAt(call + 2500)).toBe(T0 + 16_000);
+		expect(replayView(p, call + 2500, DEFAULT_CLASSIFY).state).toBe("needs-you");
+	});
+});
+
+describe("stepping through markers", () => {
+	const ms = [{ at: 100 }, { at: 500 }, { at: 500 }, { at: 500 }, { at: 900 }];
+	it("visits markers at the same position one by one", () => {
+		let i = stepMarker(ms, 0, undefined, 1);
+		const seen = [i];
+		while ((i = stepMarker(ms, ms[i].at, i, 1)) >= 0) seen.push(i);
+		expect(seen).toEqual([0, 1, 2, 3, 4]);
+		const back = [];
+		i = stepMarker(ms, 1000, undefined, -1);
+		back.push(i);
+		while ((i = stepMarker(ms, ms[i].at, i, -1)) >= 0) back.push(i);
+		expect(back).toEqual([4, 3, 2, 1, 0]);
+	});
+
+	it("starts again from the position once playback or the scrubber has moved on", () => {
+		expect(stepMarker(ms, 600, 2, -1)).toBe(3); // index 2 is stale: the last marker before 600
+		expect(stepMarker(ms, 500, 2, 1)).toBe(3);
+		expect(stepMarker(ms, 500, undefined, 1)).toBe(4); // no index: the next position
+		expect(stepMarker(ms, 950, undefined, 1)).toBe(-1);
 	});
 });

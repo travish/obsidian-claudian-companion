@@ -342,16 +342,38 @@ export class ReplayPlayer {
 		applyRecord(this.model, e.rec, e.agentId);
 	}
 
-	/** Clock time at timeline position `pos`: the last record's time plus the time since, up to the next record's. */
+	/**
+	 * Clock time at timeline position `pos`. Between two records the clock runs evenly from one's
+	 * time to the next's, so a shortened pause still passes in full (and a call waiting through it
+	 * reaches the time at which it counts as waiting); after the last record it runs at normal speed.
+	 */
 	clockAt(pos: number): number {
 		const es = this.timeline.entries;
 		const n = this.countAt(pos);
 		if (n === 0) return this.timeline.start;
 		const e = es[n - 1];
 		const next = es[n];
-		const t = e.t + Math.max(0, pos - e.at);
-		return next ? Math.min(t, next.t) : t;
+		const since = Math.max(0, pos - e.at);
+		if (!next) return e.t + since;
+		const span = next.at - e.at;
+		return span > 0 ? e.t + (since / span) * Math.max(0, next.t - e.t) : e.t;
 	}
+}
+
+/**
+ * The marker Previous (`-1`) or Next (`1`) goes to: an index into `markers` (in timeline order), or
+ * -1 if there is none. `index` is the marker last stepped to; while the position is still at it,
+ * stepping moves one marker on, so markers at the same position (three sub-agents started by one
+ * message) are each visited. Otherwise it is the nearest marker strictly before or after `pos`.
+ */
+export function stepMarker(markers: readonly { at: number }[], pos: number, index: number | undefined, dir: -1 | 1): number {
+	if (index !== undefined && markers[index]?.at === pos) {
+		const j = index + dir;
+		return j >= 0 && j < markers.length ? j : -1;
+	}
+	if (dir > 0) return markers.findIndex((m) => m.at > pos);
+	for (let i = markers.length - 1; i >= 0; i--) if (markers[i].at < pos) return i;
+	return -1;
 }
 
 /** A board-style view of the replayed session at `pos`, judged at that moment's clock time. */

@@ -13,7 +13,8 @@ import { contextUsage, overridesFrom } from "../data/models";
 import { AgentInspector } from "./AgentInspector";
 import { ScreenContext, callKey, renderTestSummary, renderToolBody } from "./screen";
 import { testSummary } from "../data/testSummary";
-import { GAP_CAP_MS, REPLAY_SPEEDS, ReplayMarker, ReplayPlayer, ReplayTooLarge, buildTimeline, loadReplaySource, replayView } from "../data/replay";
+import { GAP_CAP_MS, REPLAY_SPEEDS, ReplayMarker, ReplayPlayer, ReplayTooLarge, buildTimeline, loadReplaySource, replayView, stepMarker } from "../data/replay";
+import { morphChildren } from "./morph";
 
 const SPEAKING_MS = 8_000;
 const HIDE_FINISHED_MS = 2 * 60_000;
@@ -50,6 +51,8 @@ interface ReplayState {
 	timer?: number;
 	/** When playback last moved on (performance.now()), so it advances by the time that really passed. */
 	lastTick?: number;
+	/** The marker Previous/Next last went to (several can share a position). */
+	markerIndex?: number;
 	/** The replayed session at `viewPos`, so a redraw doesn't rebuild it. */
 	view?: SessionView;
 	viewPos: number;
@@ -236,12 +239,15 @@ export class CallView extends ItemView {
 		if (this.replay) this.updateReplayBar();
 		this.renderHeader(v, now);
 		const { stage, screen, ticker } = this.els;
-		// The stage is rebuilt on every refresh; remember a focused ⓘ button so keyboard focus survives.
+		// The stage is drawn anew on every refresh and morphed into place (see morphChildren), so tiles
+		// survive; if a focused ⓘ button's tile was replaced all the same, focus moves to the new one.
 		const active = document.activeElement as HTMLElement | null;
 		const focusedInfo = active?.matches(".cc-tile-info") && stage.contains(active) ? active.closest<HTMLElement>(".cc-tile")?.dataset.agentId : undefined;
-		stage.empty();
+		const fresh = createDiv();
+		if (v) this.renderStage(v, now, fresh);
+		else fresh.createDiv({ cls: "cc-empty", text: "Nobody's on the call yet. Start a Claudian chat or a Claude Code session in this vault." });
+		morphChildren(stage, fresh);
 		if (!v) {
-			stage.createDiv({ cls: "cc-empty", text: "Nobody's on the call yet. Start a Claudian chat or a Claude Code session in this vault." });
 			screen.empty();
 			ticker.empty();
 			this.inspector.clear();
@@ -250,8 +256,7 @@ export class CallView extends ItemView {
 			this.tickerKey = "";
 			return;
 		}
-		this.renderStage(v, now);
-		if (focusedInfo) this.infoButton(focusedInfo)?.focus();
+		if (focusedInfo && !stage.contains(document.activeElement)) this.infoButton(focusedInfo)?.focus();
 		if (this.inspectAgent && v.model.agents.has(this.inspectAgent))
 			this.inspector.render(v.model, this.inspectAgent, now, v.state === "working" || v.state === "needs-you");
 		else this.inspector.clear();
@@ -261,9 +266,14 @@ export class CallView extends ItemView {
 		this.renderTicker(v);
 	}
 
+	/** Drawn anew and morphed into place, so the buttons in it keep focus and pending clicks. */
 	private renderHeader(v: SessionView | undefined, now: number) {
-		const h = this.els.header;
-		h.empty();
+		const h = createDiv();
+		this.buildHeader(h, v, now);
+		morphChildren(this.els.header, h);
+	}
+
+	private buildHeader(h: HTMLElement, v: SessionView | undefined, now: number) {
 		const row = h.createDiv({ cls: "cc-call-row" });
 		if (this.replay) {
 			row.createSpan({ cls: "cc-replay-badge", text: "Replay" });
@@ -306,7 +316,7 @@ export class CallView extends ItemView {
 		renderIndicators(meta, v.indicators, now);
 	}
 
-	private renderStage(v: SessionView, now: number) {
+	private renderStage(v: SessionView, now: number, stage: HTMLElement) {
 		const agents = [...v.model.agents.values()];
 		const visible = (a: Agent) => a.isMain || this.showFinished || !a.finished || now - a.lastActivity < HIDE_FINISHED_MS;
 		const children = new Map<string, Agent[]>();
@@ -328,9 +338,9 @@ export class CallView extends ItemView {
 			this.tile(parent, v, a, depth, a === speaker, pending.find((c) => c.agentId === a.id && !isAgentTool(c.name)), now);
 			for (const c of children.get(a.id) ?? []) walk(c, depth + 1, parent);
 		};
-		walk(v.model.agents.get(MAIN_AGENT)!, 0, this.els.stage);
+		walk(v.model.agents.get(MAIN_AGENT)!, 0, stage);
 		const hidden = agents.filter((a) => !visible(a)).length;
-		if (hidden) this.els.stage.createDiv({ cls: "cc-muted cc-hidden-note", text: `${hidden} finished sub-agent${hidden > 1 ? "s" : ""} hidden` });
+		if (hidden) stage.createDiv({ cls: "cc-muted cc-hidden-note", text: `${hidden} finished sub-agent${hidden > 1 ? "s" : ""} hidden` });
 	}
 
 	private tile(parent: HTMLElement, v: SessionView, a: Agent, depth: number, speaking: boolean, running: ToolCall | undefined, now: number) {
@@ -530,7 +540,8 @@ export class CallView extends ItemView {
 		}
 		const ctx: ScreenContext = {
 			link: (p) => this.fileLink(p),
-			vaultImage: (p) => this.vaultImage(p),
+			// A replay shows the image as it was read; the vault's copy may have changed since.
+			vaultImage: (p) => (this.replay ? undefined : this.vaultImage(p)),
 			background: task ? { running: taskRunning } : undefined,
 		};
 		renderToolBody(screen.createDiv({ cls: "cc-screen-body" + (call.isError ? " is-error" : "") }), call, ctx);
@@ -598,9 +609,10 @@ export class CallView extends ItemView {
 		this.replayMessage("Loading the session…");
 		try {
 			const m = v.model;
-			const timeline = buildTimeline(await loadReplaySource(m.file, m.projectDir, m.id));
+			const source = await loadReplaySource(m.file, m.projectDir, m.id);
 			// Another session was picked, another replay started, or the view closed meanwhile.
 			if (req !== this.replayRequest) return;
+			const timeline = buildTimeline(source);
 			if (!timeline.entries.length) {
 				new Notice("There's nothing to replay in this session yet.");
 				this.hideReplayBar();
@@ -711,15 +723,19 @@ export class CallView extends ItemView {
 		const r = this.replay;
 		if (!r) return;
 		const ms = r.player.timeline.markers;
-		const target = dir < 0 ? [...ms].reverse().find((m) => m.at < r.pos) : ms.find((m) => m.at > r.pos);
-		if (target) this.goToMarker(target);
+		const i = stepMarker(ms, r.pos, r.markerIndex, dir);
+		if (i >= 0) this.goToMarker(i);
 		else {
 			this.seekTo(dir < 0 ? 0 : r.player.timeline.duration);
 			r.ui?.caption.setText(dir < 0 ? "Start of the session" : "End of the session");
 		}
 	}
 
-	private goToMarker(m: ReplayMarker) {
+	private goToMarker(i: number) {
+		const r = this.replay;
+		const m = r?.player.timeline.markers[i];
+		if (!r || !m) return;
+		r.markerIndex = i;
 		this.seekTo(m.at);
 		// Shown under the timeline and read out by screen readers (the caption is a live region).
 		this.replay?.ui?.caption.setText(`${clockTime(m.t)} · ${m.label}`);
@@ -783,12 +799,12 @@ export class CallView extends ItemView {
 		const marks = track.createDiv({ cls: "cc-replay-markers" });
 		// Markers are buttons with their label, kept out of the tab order (a session can have hundreds):
 		// from the keyboard, the previous/next buttons step through them and the caption names each.
-		for (const m of tl.markers) {
+		tl.markers.forEach((m, i) => {
 			const label = `${clockTime(m.t)} · ${m.label}`;
 			const dot = marks.createEl("button", { cls: `cc-replay-marker is-${m.kind}`, attr: { title: label, "aria-label": label, tabindex: "-1" } });
 			dot.style.left = `${tl.duration ? (m.at / tl.duration) * 100 : 0}%`;
-			dot.onclick = () => this.goToMarker(m);
-		}
+			dot.onclick = () => this.goToMarker(i);
+		});
 		const range = track.createEl("input", {
 			cls: "cc-replay-range",
 			// Step 1: the end of the timeline needn't be a round number, and the scrubber must reach it.
@@ -797,6 +813,14 @@ export class CallView extends ItemView {
 		range.oninput = () => {
 			r.pos = Number(range.value);
 			this.scheduleReplayRender();
+		};
+		// The value is in milliseconds: arrow keys move a second, Page Up/Down ten (Home/End work as they are).
+		range.onkeydown = (ev) => {
+			const step = { ArrowLeft: -1000, ArrowDown: -1000, ArrowRight: 1000, ArrowUp: 1000, PageDown: -10_000, PageUp: 10_000 }[ev.key];
+			if (step === undefined) return;
+			ev.preventDefault();
+			r.ui?.caption.setText("");
+			this.seekTo(r.pos + step);
 		};
 		range.onpointerdown = () => (r.dragging = true);
 		range.onpointerup = range.onpointercancel = () => (r.dragging = false);
@@ -827,6 +851,7 @@ export class CallView extends ItemView {
 		play.setAttr("aria-label", r.playing ? "Pause" : "Play");
 		time.setText(`${clockTime(r.player.clockAt(r.pos))} · ${duration(r.pos)} / ${duration(r.player.timeline.duration)}`);
 		if (!r.dragging) range.value = String(r.pos);
+		range.setAttr("aria-valuetext", `${duration(r.pos)} of ${duration(r.player.timeline.duration)}, ${clockTime(r.player.clockAt(r.pos))}`);
 		speeds.forEach((b, i) => {
 			const on = REPLAY_SPEEDS[i] === r.speed;
 			b.toggleClass("is-active", on);
