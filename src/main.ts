@@ -1,4 +1,4 @@
-import { FileSystemAdapter, Plugin, WorkspaceLeaf } from "obsidian";
+import { FileSystemAdapter, Notice, Plugin, WorkspaceLeaf } from "obsidian";
 import { SessionStore, StoreOptions } from "./data/store";
 import { CompanionSettingTab, CompanionSettings, DEFAULT_SETTINGS } from "./settings";
 import { StatusBar } from "./ui/StatusBar";
@@ -28,6 +28,7 @@ export default class ClaudianCompanionPlugin extends Plugin {
 		this.addRibbonIcon("users", "Claudian Companion: live call", () => void this.openCall());
 		this.addCommand({ id: "open-board", name: "Open sessions board", callback: () => void this.openBoard() });
 		this.addCommand({ id: "open-call", name: "Open live call", callback: () => void this.openCall() });
+		this.addCommand({ id: "replay-session", name: "Replay the session in the live call", callback: () => void this.replayShown() });
 		this.addCommand({ id: "refresh", name: "Refresh sessions now", callback: () => void this.store.poll() });
 		this.addCommand({ id: "test-notification", name: "Send a test notification", callback: () => this.sendTestNotification() });
 
@@ -112,6 +113,22 @@ export default class ClaudianCompanionPlugin extends Plugin {
 
 	async openBoard() {
 		await this.openView(BOARD_VIEW, "right");
+	}
+
+	/** Open the call view and replay a session from the start (#8). */
+	async replaySession(sessionId: string) {
+		const leaf = await this.openView(CALL_VIEW, "tab");
+		if (leaf?.view instanceof CallView) await leaf.view.startReplay(sessionId);
+	}
+
+	/** Replay the session the call view shows. */
+	private async replayShown() {
+		const leaf = await this.openView(CALL_VIEW, "tab");
+		const view = leaf?.view;
+		if (!(view instanceof CallView)) return;
+		const id = view.shownSessionId();
+		if (id) await view.startReplay(id);
+		else new Notice("There's no session to replay.");
 	}
 
 	/**

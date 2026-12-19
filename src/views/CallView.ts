@@ -13,6 +13,7 @@ import { contextUsage, overridesFrom } from "../data/models";
 import { AgentInspector } from "./AgentInspector";
 import { ScreenContext, callKey, renderTestSummary, renderToolBody } from "./screen";
 import { testSummary } from "../data/testSummary";
+import { GAP_CAP_MS, REPLAY_SPEEDS, ReplayMarker, ReplayPlayer, ReplayTooLarge, buildTimeline, loadReplaySource, replayView } from "../data/replay";
 
 const SPEAKING_MS = 8_000;
 const HIDE_FINISHED_MS = 2 * 60_000;
@@ -22,6 +23,35 @@ const PLAN_SEARCH_MS = 10_000;
 
 interface CallState {
 	sessionId?: string;
+}
+
+const GAP_SECONDS = GAP_CAP_MS / 1000;
+
+/** How often playback moves the replay on, in milliseconds. */
+const REPLAY_TICK_MS = 100;
+
+const MARKER_NAMES: Record<ReplayMarker["kind"], [string, string]> = {
+	prompt: ["prompt", "prompts"],
+	spawn: ["sub-agent", "sub-agents"],
+	error: ["failure", "failures"],
+	loop: ["repeat", "repeats"],
+};
+
+/** A session being replayed (#8): the call view shows it as it was at `pos` on its timeline. */
+interface ReplayState {
+	sessionId: string;
+	title: string;
+	player: ReplayPlayer;
+	pos: number;
+	playing: boolean;
+	speed: number;
+	/** The scrubber is being dragged: playback mustn't move it under the pointer. */
+	dragging: boolean;
+	timer?: number;
+	/** The replayed session at `viewPos`, so a redraw doesn't rebuild it. */
+	view?: SessionView;
+	viewPos: number;
+	ui?: { play: HTMLElement; time: HTMLElement; range: HTMLInputElement; speeds: HTMLElement[] };
 }
 
 export class CallView extends ItemView {
@@ -44,7 +74,7 @@ export class CallView extends ItemView {
 	private shownTaskId?: string;
 	/** Feed lines the user expanded. Events live as long as the parsed session, so identity is stable. */
 	private expanded = new WeakSet<SessionEvent>();
-	private els!: { header: HTMLElement; stage: HTMLElement; inspector: HTMLElement; plan: HTMLElement; screen: HTMLElement; ticker: HTMLElement };
+	private els!: { header: HTMLElement; replay: HTMLElement; stage: HTMLElement; inspector: HTMLElement; plan: HTMLElement; screen: HTMLElement; ticker: HTMLElement };
 	/** Plan files by session id (see #7), and when one was last looked for. */
 	private plans = new Map<string, { lookup: PlanLookup; busy?: boolean }>();
 	/** A plan is being saved; further clicks wait for it. */
@@ -53,6 +83,13 @@ export class CallView extends ItemView {
 	private planKey = "";
 	/** Owns the rendered plan's Markdown children, replaced on each redraw. */
 	private planComponent?: Component;
+	/** Replay mode; undefined in live mode. */
+	private replay?: ReplayState;
+	private replayLoading = false;
+	private replayFrame = 0;
+	/** The feed's scroll state, kept from scroll events: reading it while redrawing forces an extra layout. */
+	private tickerAtBottom = true;
+	private tickerScrollTop = 0;
 
 	constructor(leaf: WorkspaceLeaf, private plugin: ClaudianCompanionPlugin) {
 		super(leaf);
@@ -73,14 +110,16 @@ export class CallView extends ItemView {
 	}
 
 	async setState(state: CallState, result: Parameters<ItemView["setState"]>[1]) {
+		this.endReplay();
 		this.pinned = state?.sessionId;
 		this.resetSelection();
 		if (this.els) this.render();
 		await super.setState(state, result);
 	}
 
-	/** Pin a session (from the board). */
+	/** Pin a session (from the board). Leaves replay mode. */
 	showSession(sessionId: string | undefined) {
+		this.endReplay();
 		this.pinned = sessionId;
 		this.resetSelection();
 		this.render();
@@ -100,7 +139,7 @@ export class CallView extends ItemView {
 			el.toggleClass("is-focused", el.dataset.agentId === this.focusAgent);
 		}
 		const v = this.current();
-		if (v) this.renderScreen(v, Date.now());
+		if (v) this.renderScreen(v, this.now());
 	}
 
 	/**
@@ -127,6 +166,7 @@ export class CallView extends ItemView {
 		root.addClass("cc-call");
 		this.els = {
 			header: root.createDiv({ cls: "cc-call-header" }),
+			replay: root.createDiv({ cls: "cc-replay" }),
 			stage: root.createDiv({ cls: "cc-stage" }),
 			inspector: root.createDiv(),
 			plan: root.createDiv({ cls: "cc-plan" }),
@@ -145,12 +185,41 @@ export class CallView extends ItemView {
 			},
 			close: () => this.inspect(undefined, true),
 		});
+		this.els.replay.hide();
+		this.registerDomEvent(this.els.ticker, "scroll", () => {
+			const t = this.els.ticker;
+			this.tickerScrollTop = t.scrollTop;
+			this.tickerAtBottom = t.scrollHeight - t.scrollTop - t.clientHeight < 40;
+		});
 		this.registerEvent(this.plugin.store.on("changed", () => this.render()));
 		this.registerEvent(this.plugin.store.on("poll-failed", () => this.render()));
 		this.render();
 	}
 
+	async onClose() {
+		this.endReplay();
+	}
+
+	/** The id of the session on show, if any. */
+	shownSessionId(): string | undefined {
+		return this.current()?.model.id;
+	}
+
+	/** The time the view is drawn at: now, or the moment being replayed. */
+	private now(): number {
+		const r = this.replay;
+		return r ? r.player.clockAt(r.pos) : Date.now();
+	}
+
 	private current(): SessionView | undefined {
+		const r = this.replay;
+		if (r) {
+			if (!r.view || r.viewPos !== r.pos) {
+				r.view = replayView(r.player, r.pos, this.plugin.store.classifyOptions);
+				r.viewPos = r.pos;
+			}
+			return r.view;
+		}
 		const store = this.plugin.store;
 		if (this.pinned) return store.get(this.pinned);
 		return this.plugin.settings.followNewest ? store.newestActive() : store.sessions()[0];
@@ -159,7 +228,8 @@ export class CallView extends ItemView {
 	render() {
 		if (!this.els) return;
 		const v = this.current();
-		const now = Date.now();
+		const now = this.now();
+		if (this.replay) this.updateReplayBar();
 		this.renderHeader(v, now);
 		const { stage, screen, ticker } = this.els;
 		// The stage is rebuilt on every refresh; remember a focused ⓘ button so keyboard focus survives.
@@ -191,16 +261,21 @@ export class CallView extends ItemView {
 		const h = this.els.header;
 		h.empty();
 		const row = h.createDiv({ cls: "cc-call-row" });
-		const select = row.createEl("select", { cls: "dropdown cc-session-select" });
-		select.createEl("option", { value: "", text: this.plugin.settings.followNewest ? "Follow newest session" : "Most urgent session" });
-		for (const s of this.plugin.store.sessions()) {
-			const opt = select.createEl("option", {
-				value: s.model.id,
-				text: `${STATE_LABEL[s.state]} · ${sessionTitle(s).slice(0, 60)}`,
-			});
-			if (s.model.id === this.pinned) opt.selected = true;
+		if (this.replay) {
+			row.createSpan({ cls: "cc-replay-badge", text: "Replay" });
+			row.createSpan({ cls: "cc-muted cc-replay-note", text: "The session as it was at the time shown below" });
+		} else {
+			const select = row.createEl("select", { cls: "dropdown cc-session-select" });
+			select.createEl("option", { value: "", text: this.plugin.settings.followNewest ? "Follow newest session" : "Most urgent session" });
+			for (const s of this.plugin.store.sessions()) {
+				const opt = select.createEl("option", {
+					value: s.model.id,
+					text: `${STATE_LABEL[s.state]} · ${sessionTitle(s).slice(0, 60)}`,
+				});
+				if (s.model.id === this.pinned) opt.selected = true;
+			}
+			select.onchange = () => this.showSession(select.value || undefined);
 		}
-		select.onchange = () => this.showSession(select.value || undefined);
 
 		const fin = row.createEl("button", { cls: "clickable-icon", attr: { "aria-label": this.showFinished ? "Hide finished sub-agents" : "Show finished sub-agents" } });
 		setIcon(fin, this.showFinished ? "eye" : "eye-off");
@@ -208,10 +283,17 @@ export class CallView extends ItemView {
 			this.showFinished = !this.showFinished;
 			this.render();
 		};
+		if (v && !this.replay) {
+			const replay = row.createEl("button", { cls: "clickable-icon cc-replay-start", attr: { "aria-label": "Replay this session" } });
+			setIcon(replay, "history");
+			replay.disabled = this.replayLoading;
+			replay.onclick = () => void this.startReplay(v.model.id);
+		}
 		if (!v) return;
 		const info = h.createDiv({ cls: "cc-call-info" });
 		stateBadge(info, v.state, STATE_LABEL[v.state]);
-		info.createSpan({ cls: "cc-call-title", text: sessionTitle(v) });
+		// In replay, the title the session has now: early on, the transcript may not have one yet.
+		info.createSpan({ cls: "cc-call-title", text: this.replay?.title ?? sessionTitle(v) });
 		const meta = h.createDiv({ cls: "cc-card-meta" });
 		meta.createSpan({ text: `⚡ ${tokens(sumTokens(v))}` });
 		if (v.model.costUSD) meta.createSpan({ text: `$${v.model.costUSD.toFixed(2)}` });
@@ -426,6 +508,8 @@ export class CallView extends ItemView {
 		bar.createSpan({ cls: "cc-muted", text: who?.isMain ? this.plugin.settings.leadName || "Lead" : who?.name ?? "" });
 		if (task) {
 			bar.createSpan({ cls: "cc-screen-bg", text: "background" });
+			// The output file holds what the command printed by now, not by the moment replayed.
+			if (this.replay) bar.createSpan({ cls: "cc-muted", text: "output as it is now" });
 			if (taskRunning) bar.createSpan({ cls: "cc-screen-elapsed is-running", text: duration(now - task.start) });
 			else if (task.end !== undefined)
 				bar.createSpan({ cls: "cc-muted", text: `${duration(task.end - task.start)} · ${task.status ?? "ended"}` });
@@ -460,8 +544,8 @@ export class CallView extends ItemView {
 		const key = `${v.model.id}:${evs.length}:${last?.ts}:${last?.text?.length}:${feedPreviewChars}:${feedPreviewLines}`;
 		if (!force && key === this.tickerKey) return;
 		this.tickerKey = key;
-		const atBottom = ticker.scrollHeight - ticker.scrollTop - ticker.clientHeight < 40;
-		const scrollTop = ticker.scrollTop;
+		const atBottom = this.tickerAtBottom;
+		const scrollTop = this.tickerScrollTop;
 		ticker.empty();
 		const { feedPreviewChars: maxChars, feedPreviewLines: maxLines } = this.plugin.settings;
 		for (const e of evs) {
@@ -496,6 +580,217 @@ export class CallView extends ItemView {
 		else ticker.scrollTop = ticker.scrollHeight;
 	}
 
+	/** Load a session's whole history and show it from the start, playing. */
+	async startReplay(sessionId: string) {
+		if (this.replayLoading) return;
+		const v = this.plugin.store.get(sessionId);
+		if (!v) {
+			new Notice("That session isn't on the board any more.");
+			return;
+		}
+		this.replayLoading = true;
+		this.endReplay();
+		this.replayMessage("Loading the session…");
+		try {
+			const m = v.model;
+			const timeline = buildTimeline(await loadReplaySource(m.file, m.projectDir, m.id));
+			if (!timeline.entries.length) {
+				new Notice("There's nothing to replay in this session yet.");
+				this.hideReplayBar();
+				return;
+			}
+			const s = this.plugin.settings;
+			const player = new ReplayPlayer(timeline, {
+				id: m.id,
+				file: m.file,
+				projectDir: m.projectDir,
+				limits: { messageChars: s.storedMessageChars, resultChars: s.storedResultChars },
+				leadName: s.leadName,
+			});
+			this.pinned = sessionId;
+			this.resetSelection();
+			this.tickerKey = "";
+			this.planKey = "";
+			this.replay = { sessionId, title: sessionTitle(v), player, pos: 0, playing: false, speed: 1, dragging: false, viewPos: -1 };
+			this.buildReplayBar();
+			this.play(true);
+		} catch (e) {
+			new Notice(e instanceof ReplayTooLarge ? `${e.message}.` : `Couldn't load the session for replay: ${(e as Error).message}`);
+			this.hideReplayBar();
+		} finally {
+			this.replayLoading = false;
+			if (!this.replay) this.render();
+		}
+	}
+
+	/** Leave replay mode, back to the live view of the same session. */
+	exitReplay() {
+		const id = this.replay?.sessionId;
+		this.endReplay();
+		this.pinned = id && this.plugin.store.get(id) ? id : undefined;
+		this.render();
+	}
+
+	private endReplay() {
+		if (!this.replay) return;
+		this.stopReplayTimer();
+		if (this.replayFrame) cancelAnimationFrame(this.replayFrame);
+		this.replayFrame = 0;
+		this.replay = undefined;
+		this.hideReplayBar();
+		this.resetSelection();
+		this.tickerKey = "";
+		this.planKey = "";
+	}
+
+	private stopReplayTimer() {
+		const r = this.replay;
+		if (r?.timer !== undefined) window.clearInterval(r.timer);
+		if (r) r.timer = undefined;
+	}
+
+	private play(on: boolean) {
+		const r = this.replay;
+		if (!r) return;
+		// Play again from the start once the end is reached.
+		if (on && r.pos >= r.player.timeline.duration) r.pos = 0;
+		r.playing = on;
+		this.stopReplayTimer();
+		if (on) r.timer = window.setInterval(() => this.tick(), REPLAY_TICK_MS);
+		this.render();
+	}
+
+	private tick() {
+		const r = this.replay;
+		if (!r?.playing || r.dragging) return;
+		const end = r.player.timeline.duration;
+		r.pos = Math.min(end, r.pos + REPLAY_TICK_MS * r.speed);
+		if (r.pos >= end) {
+			r.playing = false;
+			this.stopReplayTimer();
+		}
+		this.render();
+	}
+
+	private seekTo(pos: number) {
+		const r = this.replay;
+		if (!r) return;
+		r.pos = Math.max(0, Math.min(r.player.timeline.duration, pos));
+		this.render();
+	}
+
+	/** Seek to the previous (`-1`) or next (`1`) timeline marker. */
+	private jumpMarker(dir: -1 | 1) {
+		const r = this.replay;
+		if (!r) return;
+		const ms = r.player.timeline.markers;
+		// Going back skips a marker just passed, so pressing again keeps moving back.
+		const target = dir < 0 ? [...ms].reverse().find((m) => m.at < r.pos - 500) : ms.find((m) => m.at > r.pos);
+		this.seekTo(target ? target.at : dir < 0 ? 0 : r.player.timeline.duration);
+	}
+
+	/** Redraw at most once a frame while the scrubber is dragged. */
+	private scheduleReplayRender() {
+		if (this.replayFrame) return;
+		this.replayFrame = requestAnimationFrame(() => {
+			this.replayFrame = 0;
+			this.render();
+		});
+	}
+
+	private replayMessage(text: string) {
+		if (!this.els) return;
+		this.els.replay.empty();
+		this.els.replay.show();
+		this.els.replay.createDiv({ cls: "cc-muted", text });
+	}
+
+	private hideReplayBar() {
+		if (!this.els) return;
+		this.els.replay.empty();
+		this.els.replay.hide();
+	}
+
+	/** Build the replay controls once; `updateReplayBar` keeps them current (rebuilding would break a drag). */
+	private buildReplayBar() {
+		const r = this.replay!;
+		const tl = r.player.timeline;
+		const el = this.els.replay;
+		el.empty();
+		el.show();
+		const controls = el.createDiv({ cls: "cc-replay-controls" });
+		const button = (icon: string, label: string, onclick: () => void) => {
+			const b = controls.createEl("button", { cls: "clickable-icon", attr: { "aria-label": label } });
+			setIcon(b, icon);
+			b.onclick = onclick;
+			return b;
+		};
+		button("skip-back", "Previous marker", () => this.jumpMarker(-1));
+		const play = button("play", "Play", () => this.play(!r.playing));
+		play.addClass("cc-replay-play");
+		button("skip-forward", "Next marker", () => this.jumpMarker(1));
+		const time = controls.createSpan({ cls: "cc-replay-time", attr: { title: `Pauses longer than ${GAP_SECONDS}s are shortened to ${GAP_SECONDS}s` } });
+		const group = controls.createDiv({ cls: "cc-replay-speeds", attr: { role: "group", "aria-label": "Playback speed" } });
+		const speeds = REPLAY_SPEEDS.map((n) => {
+			const b = group.createEl("button", { text: `${n}×`, attr: { "aria-label": `Play at ${n}× speed` } });
+			b.onclick = () => {
+				r.speed = n;
+				this.updateReplayBar();
+			};
+			return b;
+		});
+		const exit = controls.createEl("button", { cls: "cc-replay-exit", text: "Exit replay" });
+		exit.onclick = () => this.exitReplay();
+
+		const track = el.createDiv({ cls: "cc-replay-track" });
+		const marks = track.createDiv({ cls: "cc-replay-markers" });
+		for (const m of tl.markers) {
+			const dot = marks.createSpan({ cls: `cc-replay-marker is-${m.kind}`, attr: { title: `${clockTime(m.t)} · ${m.label}` } });
+			dot.style.left = `${tl.duration ? (m.at / tl.duration) * 100 : 0}%`;
+			dot.onclick = () => this.seekTo(m.at);
+		}
+		const range = track.createEl("input", {
+			cls: "cc-replay-range",
+			attr: { type: "range", min: "0", max: String(tl.duration), step: String(REPLAY_TICK_MS), "aria-label": "Replay position" },
+		});
+		range.oninput = () => {
+			r.pos = Number(range.value);
+			this.scheduleReplayRender();
+		};
+		range.onpointerdown = () => (r.dragging = true);
+		range.onpointerup = range.onpointercancel = () => (r.dragging = false);
+		range.onchange = () => {
+			r.dragging = false;
+			this.seekTo(Number(range.value));
+		};
+
+		const legend = el.createDiv({ cls: "cc-replay-legend cc-muted" });
+		for (const kind of Object.keys(MARKER_NAMES) as ReplayMarker["kind"][]) {
+			const n = tl.markers.filter((m) => m.kind === kind).length;
+			if (!n) continue;
+			const item = legend.createSpan({ cls: "cc-replay-legend-item" });
+			item.createSpan({ cls: `cc-replay-marker is-${kind}` });
+			item.appendText(`${n} ${MARKER_NAMES[kind][n === 1 ? 0 : 1]}`);
+		}
+		r.ui = { play, time, range, speeds };
+		this.updateReplayBar();
+	}
+
+	private updateReplayBar() {
+		const r = this.replay;
+		if (!r?.ui) return;
+		const { play, time, range, speeds } = r.ui;
+		setIcon(play, r.playing ? "pause" : "play");
+		play.setAttr("aria-label", r.playing ? "Pause" : "Play");
+		time.setText(`${clockTime(r.player.clockAt(r.pos))} · ${duration(r.pos)} / ${duration(r.player.timeline.duration)}`);
+		if (!r.dragging) range.value = String(r.pos);
+		speeds.forEach((b, i) => {
+			const on = REPLAY_SPEEDS[i] === r.speed;
+			b.toggleClass("is-active", on);
+			b.setAttr("aria-pressed", String(on));
+		});
+	}
+
 	private plansDir(): string {
 		return join(this.plugin.store.claudeDir, "plans");
 	}
@@ -505,6 +800,8 @@ export class CallView extends ItemView {
 	 * the plans folder), else one named after the session. Redraws the plan when it changed.
 	 */
 	private refreshPlan(v: SessionView) {
+		// A replay shows the plan as the transcript had it then; the plan file holds today's.
+		if (this.replay) return;
 		const id = v.model.id;
 		let st = this.plans.get(id);
 		if (!st) this.plans.set(id, (st = { lookup: newPlanLookup() }));
@@ -535,7 +832,7 @@ export class CallView extends ItemView {
 
 	/** The plan section: a collapsible header with the plan's title, and the plan as Markdown. */
 	private renderPlan(v: SessionView) {
-		const file = this.plans.get(v.model.id)?.lookup.file;
+		const file = this.replay ? undefined : this.plans.get(v.model.id)?.lookup.file;
 		const fromFile = file?.text !== undefined;
 		const text = fromFile ? file!.text! : v.model.plan?.text;
 		if (!text?.trim()) {
@@ -673,4 +970,11 @@ function avatar(el: HTMLElement, lead: boolean) {
 	svg.createSvg("circle", { cls: "cc-av-eye", attr: { cx: 14, cy: 18, r: 2.6 } });
 	svg.createSvg("circle", { cls: "cc-av-eye", attr: { cx: 26, cy: 18, r: 2.6 } });
 	svg.createSvg("rect", { cls: "cc-av-mouth", attr: { x: 14, y: 25, width: 12, height: 3, rx: 1.5 } });
+}
+
+/** A clock time with seconds, e.g. "10:42:13", with the date in front when it isn't today. */
+function clockTime(t: number): string {
+	const d = new Date(t);
+	const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+	return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
 }

@@ -1,4 +1,4 @@
-import { ItemView, WorkspaceLeaf } from "obsidian";
+import { ItemView, WorkspaceLeaf, setIcon } from "obsidian";
 import type ClaudianCompanionPlugin from "../main";
 import { STATE_LABEL, STATE_ORDER, SessionState, SessionView } from "../data/types";
 import { relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
@@ -82,6 +82,12 @@ export class BoardView extends ItemView {
 		const top = card.createDiv({ cls: "cc-card-top" });
 		top.createSpan({ cls: "cc-card-title", text: sessionTitle(v) });
 		top.createSpan({ cls: "cc-card-time", text: relTime(v.model.lastActivity, now) });
+		const replay = top.createEl("button", { cls: "clickable-icon cc-card-replay", attr: { "aria-label": "Replay this session" } });
+		setIcon(replay, "history");
+		replay.onclick = (ev) => {
+			ev.stopPropagation(); // not also the card's "open in the call view"
+			void this.plugin.replaySession(v.model.id);
+		};
 
 		const meta = card.createDiv({ cls: "cc-card-meta" });
 		const subs = [...v.model.agents.values()].filter((a) => !a.isMain);
