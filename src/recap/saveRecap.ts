@@ -1,4 +1,4 @@
-import { App, FuzzySuggestModal, Notice, TFile, moment, normalizePath } from "obsidian";
+import { App, FuzzySuggestModal, Notice, TFile, TFolder, moment, normalizePath } from "obsidian";
 import type ClaudianCompanionPlugin from "../main";
 import { occupiedPaths, safeFileName, uniqueNotePath, vaultFolder } from "../data/plan";
 import { ReplayPlayer, ReplayTooLarge, buildTimeline, loadReplaySource } from "../data/replay";
@@ -6,8 +6,19 @@ import { SessionView, STATE_LABEL } from "../data/types";
 import { sessionTitle } from "../ui/format";
 import { collectRecap, fillTemplate, mergeRecap, recapMarkdown, recapProperties, vaultLinker } from "./buildRecap";
 
-/** Sessions whose recap is being written: a second save waits for the first, so it finds its note. */
+/** Sessions whose recap is being written: a second save of the same one is ignored. */
 const saving = new Set<string>();
+
+/**
+ * New notes are made one at a time: two sessions saved at once mustn't both pick the same free
+ * name (or both create the folder) between listing the folder and creating the note.
+ */
+let creating: Promise<unknown> = Promise.resolve();
+function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
+	const run = creating.then(task, task);
+	creating = run.catch(() => undefined);
+	return run;
+}
 
 /**
  * Write a session's recap to a note and open it. A note that already has the session's
@@ -49,12 +60,11 @@ export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: stri
 			await app.vault.process(existing, (text) => mergeRecap(text, block));
 			file = existing;
 		} else {
-			const created = await createRecapNote(plugin, title, sessionId, block);
+			const created = await oneAtATime(() => createRecapNote(plugin, title, sessionId, block));
 			if (!created) return;
 			file = created;
 		}
 		await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => Object.assign(fm, props));
-		if (!existing) await runTemplater(app, file);
 		new Notice(existing ? `Recap updated: ${file.path}` : `Recap saved to ${file.path}`);
 		await app.workspace.getLeaf("tab").openFile(file);
 	} catch (e) {
@@ -75,7 +85,13 @@ function findRecapNote(app: App, sessionId: string, folder: string | undefined):
 	return inFolder ?? found[0];
 }
 
-/** A new note in the recap folder, from the recap template when one is set. */
+/**
+ * A new note in the recap folder, from the recap template when one is set.
+ *
+ * Templater (when on) makes the note from the template alone, and the recap goes in afterwards: so
+ * only the template's own commands run, never text from the transcript. The recap is made inert
+ * too (see `guard`), in case Templater's "trigger on new file creation" processes the note.
+ */
 async function createRecapNote(plugin: ClaudianCompanionPlugin, title: string, sessionId: string, block: string): Promise<TFile | undefined> {
 	const app = plugin.app;
 	const s = plugin.settings;
@@ -86,30 +102,58 @@ async function createRecapNote(plugin: ClaudianCompanionPlugin, title: string, s
 	}
 	const folder = setting && normalizePath(setting);
 	const adapter = app.vault.adapter;
-	if (folder && !(await adapter.exists(folder))) await app.vault.createFolder(folder);
-	// Ask the disk, not the vault index: it also sees hidden folders, and names that differ only in case.
-	const taken = occupiedPaths(await adapter.list(folder || "/"));
-	const path = uniqueNotePath(folder, safeFileName(title, 80, "Recap"), (p) => taken.has(p.toLowerCase()));
-
-	let content = block + "\n";
-	const template = s.recapTemplate.trim() ? templateFile(app, s.recapTemplate.trim()) : undefined;
-	if (s.recapTemplate.trim() && !template) new Notice(`Recap template "${s.recapTemplate.trim()}" not found: writing the recap without it.`);
-	if (template) {
-		const formats = coreTemplateFormats(app);
-		const name = path.replace(/^.*\//, "").replace(/\.md$/, "");
-		content = fillTemplate(
-			await app.vault.read(template),
-			(key, format) => {
-				if (key === "title") return name;
-				if (key === "session_id") return sessionId;
-				if (key === "date") return moment().format(format ?? formats.date);
-				if (key === "time") return moment().format(format ?? formats.time);
-				return undefined;
-			},
-			block,
-		);
+	if (folder && !(await adapter.exists(folder))) {
+		try {
+			await app.vault.createFolder(folder);
+		} catch (e) {
+			if (!(await adapter.exists(folder))) throw e; // made by someone else meanwhile: fine
+		}
 	}
-	return app.vault.create(path, content);
+	// Ask the disk, not the vault index: it also sees hidden folders, and names that differ only in case.
+	const freePath = async () => {
+		const taken = occupiedPaths(await adapter.list(folder || "/"));
+		return uniqueNotePath(folder, safeFileName(title, 80, "Recap"), (p) => taken.has(p.toLowerCase()));
+	};
+	const baseName = (path: string) => path.replace(/^.*\//, "").replace(/\.md$/, "");
+
+	const templateSetting = s.recapTemplate.trim();
+	const template = templateSetting ? templateFile(app, templateSetting) : undefined;
+	if (templateSetting && !template) new Notice(`Recap template "${templateSetting}" not found: writing the recap without it.`);
+	const formats = coreTemplateFormats(app);
+	const values = (name: string) => (key: string, format?: string) => {
+		if (key === "title") return name;
+		if (key === "session_id") return sessionId;
+		if (key === "date") return moment().format(format ?? formats.date);
+		if (key === "time") return moment().format(format ?? formats.time);
+		return undefined;
+	};
+
+	const templater = templaterOf(app);
+	if (template && templater) {
+		const parent = folder ? app.vault.getAbstractFileByPath(folder) : app.vault.getRoot();
+		try {
+			const made: unknown = await templater.create_new_note_from_template(template, parent instanceof TFolder ? parent : undefined, baseName(await freePath()), false);
+			if (made instanceof TFile) {
+				await app.vault.process(made, (text) => fillTemplate(text, values(made.basename), block));
+				return made;
+			}
+		} catch (e) {
+			new Notice(`Templater couldn't make the recap from its template: ${(e as Error).message}. Writing it without Templater.`);
+		}
+	}
+
+	const templateText = template ? await app.vault.read(template) : undefined;
+	// Another plugin or a sync can still take the name first: list again and retry.
+	for (let attempt = 1; ; attempt++) {
+		const path = await freePath();
+		const content = templateText !== undefined ? fillTemplate(templateText, values(baseName(path)), block) : block + "\n";
+		try {
+			return await app.vault.create(path, content);
+		} catch (e) {
+			if (attempt < 3 && (await adapter.exists(path))) continue;
+			throw e;
+		}
+	}
 }
 
 /** The template note: a vault path, with or without `.md`, or a link text Obsidian can resolve. */
@@ -127,16 +171,11 @@ function coreTemplateFormats(app: App): { date: string; time: string } {
 	return { date: options?.dateFormat || "YYYY-MM-DD", time: options?.timeFormat || "HH:mm" };
 }
 
-/** Run Templater's commands in a new note, when Templater is installed and enabled. */
-async function runTemplater(app: App, file: TFile): Promise<void> {
+/** Templater's engine, when Templater is installed and enabled. */
+function templaterOf(app: App): { create_new_note_from_template: (...a: unknown[]) => Promise<unknown> } | undefined {
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	const templater = (app as any).plugins?.plugins?.["templater-obsidian"]?.templater;
-	if (typeof templater?.overwrite_file_commands !== "function") return;
-	try {
-		await templater.overwrite_file_commands(file);
-	} catch (e) {
-		new Notice(`Templater couldn't run in the recap: ${(e as Error).message}`);
-	}
+	return typeof templater?.create_new_note_from_template === "function" ? templater : undefined;
 }
 
 /** Pick a session to recap: the one the call view shows first, then the board's order. */

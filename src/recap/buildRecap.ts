@@ -1,4 +1,4 @@
-import { isAbsolute, join } from "path";
+import { posix, win32 } from "path";
 import { vaultRelative } from "../data/paths";
 import type { ReplayEntry } from "../data/replay";
 import { resultText, userPromptText } from "../data/transcript";
@@ -56,7 +56,8 @@ export interface RecapData {
  * of is missed) and the model rebuilt from it (tokens, agents, plan).
  */
 export function collectRecap(entries: readonly ReplayEntry[], model: SessionModel, title: string): RecapData {
-	const calls = new Map<string, { name: string; input: Rec; agentId: string }>();
+	// The file each call names, resolved when it was made (its record's cwd), for its result.
+	const calls = new Map<string, { name: string; input: Rec; agentId: string; file?: string }>();
 	const files = new Map<string, RecapFile>();
 	const tools = new Map<string, { calls: number; failed: number }>();
 	const prompts: RecapData["prompts"] = [];
@@ -65,11 +66,9 @@ export function collectRecap(entries: readonly ReplayEntry[], model: SessionMode
 	let todos: RecapData["todos"];
 	const done = new Set<string>();
 
-	const fileOf = (input: Rec): RecapFile | undefined => {
-		const raw = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : undefined;
-		if (!raw?.trim()) return undefined;
-		const path = isAbsolute(raw) || !model.cwd ? raw : join(model.cwd, raw);
-		const key = path.replace(/\\/g, "/").toLowerCase();
+	const fileOf = (path: string | undefined): RecapFile | undefined => {
+		if (!path) return undefined;
+		const key = fileKey(path);
 		let f = files.get(key);
 		if (!f) files.set(key, (f = { path, reads: 0, edits: 0 }));
 		return f;
@@ -78,6 +77,8 @@ export function collectRecap(entries: readonly ReplayEntry[], model: SessionMode
 	for (const e of entries) {
 		const rec = e.rec;
 		const content = rec?.message?.content;
+		// Sidechain records in the main file are a sub-agent's, not the lead's.
+		const lead = e.agentId === MAIN_AGENT && rec?.isSidechain !== true;
 		if (rec?.type === "assistant") {
 			const m = rec.message?.model;
 			if (typeof m === "string" && m && !m.startsWith("<")) {
@@ -89,22 +90,23 @@ export function collectRecap(entries: readonly ReplayEntry[], model: SessionMode
 				if (b?.type !== "tool_use" || typeof b.id !== "string" || calls.has(b.id)) continue;
 				const name = String(b.name ?? "tool");
 				const input: Rec = b.input && typeof b.input === "object" ? b.input : {};
-				calls.set(b.id, { name, input, agentId: e.agentId });
+				const file = resolvePath(input, typeof rec.cwd === "string" && rec.cwd ? rec.cwd : model.cwd);
+				calls.set(b.id, { name, input, agentId: e.agentId, file });
 				const tally = tools.get(name) ?? { calls: 0, failed: 0 };
 				tally.calls++;
 				tools.set(name, tally);
 				if (READ_TOOLS.has(name)) {
-					const f = fileOf(input);
+					const f = fileOf(file);
 					if (f) f.reads++;
 				}
-				if (name === "TodoWrite" && e.agentId === MAIN_AGENT && Array.isArray(input.todos)) {
+				if (name === "TodoWrite" && lead && Array.isArray(input.todos)) {
 					todos = (input.todos as Rec[])
 						.filter((t) => typeof t?.content === "string" && t.content.trim())
 						.map((t) => ({ content: String(t.content), status: String(t.status ?? "pending") }));
 				}
 			}
 		} else if (rec?.type === "user") {
-			if (e.agentId === MAIN_AGENT) {
+			if (lead) {
 				const text = userPromptText(rec);
 				if (text?.trim()) prompts.push({ t: e.t, text: text.trim() });
 			}
@@ -119,7 +121,7 @@ export function collectRecap(entries: readonly ReplayEntry[], model: SessionMode
 					const first = errorLine(resultText(b.content));
 					errors.push({ t: e.t, tool: call.name, text: first.length > ERROR_CHARS ? first.slice(0, ERROR_CHARS) + "…" : first });
 				} else if (EDIT_TOOLS.has(call.name)) {
-					const f = fileOf(call.input);
+					const f = fileOf(call.file);
 					if (f) f.edits++;
 				}
 			}
@@ -153,6 +155,22 @@ export function collectRecap(entries: readonly ReplayEntry[], model: SessionMode
 			finished: a.finished,
 		})),
 	};
+}
+
+/** A Windows path (drive letter or UNC), whatever system reads the transcript. */
+const WINDOWS_PATH = /^([A-Za-z]:[\\/]|\\\\)/;
+
+/** The file a call names, made absolute against `cwd` (the folder it ran in) when it is relative. */
+function resolvePath(input: Rec, cwd: string | undefined): string | undefined {
+	const raw = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : undefined;
+	if (!raw?.trim()) return undefined;
+	if (WINDOWS_PATH.test(raw) || raw.startsWith("/") || !cwd) return raw;
+	return WINDOWS_PATH.test(cwd) ? win32.join(cwd, raw) : posix.join(cwd, raw);
+}
+
+/** One key per file: Windows paths ignore case and separator, others are case-sensitive. */
+function fileKey(path: string): string {
+	return WINDOWS_PATH.test(path) ? path.replace(/\//g, "\\").toLowerCase() : path;
 }
 
 /** An error's first line; for a shell's bare "Exit code N", the first line of output after it too. */
@@ -192,8 +210,12 @@ export function vaultLinker(vaultBase: string): RecapLinker {
 	};
 }
 
-/** Inline code that survives backticks in the text. */
-function code(text: string): string {
+/**
+ * Inline code that survives backticks in the text. A leading `=` or `$=` gets a zero-width space,
+ * so Dataview doesn't run transcript text as an inline query.
+ */
+function code(raw: string): string {
+	const text = /^\$?=/.test(raw) ? "\u200b" + raw : raw;
 	const ticks = text.match(/`+/g)?.reduce((n, s) => Math.max(n, s.length), 0) ?? 0;
 	const fence = "`".repeat(ticks + 1);
 	return ticks ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
@@ -228,12 +250,20 @@ export function recapProperties(d: RecapData, links: RecapLinker): Record<string
 	props.prompts = d.prompts.length;
 	props.errors = d.errors.length;
 	props.files = d.files.map((f) => links.property(f.path));
+	// Property values are transcript text too.
+	const inert = (v: unknown): unknown => (typeof v === "string" ? guard(v) : Array.isArray(v) ? v.map(inert) : v);
+	for (const k of Object.keys(props)) props[k] = inert(props[k]);
 	return props;
 }
 
-/** Keep text from closing the recap block early (a prompt quoting this plugin's own markers). */
-function guard(text: string): string {
-	return text.replace(/<!--\s*\/?claudian-companion:recap\s*-->/g, (m) => m.replace("<!--", "<!\u200b--"));
+/**
+ * Make transcript text inert: it can't close the recap block early (a prompt quoting this plugin's
+ * own markers), and Templater commands it quotes (`<% … %>`) can't run if Templater processes the note.
+ */
+export function guard(text: string): string {
+	return text
+		.replace(/<!--\s*\/?claudian-companion:recap\s*-->/g, (m) => m.replace("<!--", "<!\u200b--"))
+		.replace(/<%/g, "<\u200b%");
 }
 
 function quote(text: string): string {

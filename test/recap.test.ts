@@ -143,3 +143,62 @@ describe("recap notes", () => {
 		expect(fillTemplate("$& {{recap}}", value, "$1")).toBe("$& $1"); // no replacement patterns
 	});
 });
+
+describe("recap review follow-ups", () => {
+	const links = vaultLinker(VAULT);
+	const withCwd = <T extends Record<string, unknown>>(rec: T, cwd: string) => ({ ...rec, cwd });
+
+	it("resolve relative paths against the folder each call ran in", () => {
+		const d = recap([
+			user("Go", 0),
+			withCwd(toolUse("r1", "Read", { file_path: "a.md" }, 1), "/vault/one"),
+			toolResult("r1", 2),
+			withCwd(toolUse("r2", "Read", { file_path: "a.md" }, 3), "/vault/two"),
+			toolResult("r2", 4),
+			withCwd(toolUse("w1", "Write", { file_path: "b.md", content: "x" }, 5), "C:\\work"),
+			withCwd(toolResult("w1", 6), "D:\\elsewhere"), // the result's record doesn't move the file
+		]);
+		expect(d.files.map((f) => f.path)).toEqual(["/vault/one/a.md", "/vault/two/a.md", "C:\\work\\b.md"]);
+		expect(d.files[2].edits).toBe(1);
+	});
+
+	it("tell files apart by case except on Windows paths", () => {
+		const d = recap([
+			user("Go", 0),
+			toolUse("r1", "Read", { file_path: "/vault/Notes/A.md" }, 1),
+			toolUse("r2", "Read", { file_path: "/vault/Notes/a.md" }, 2),
+			toolUse("r3", "Read", { file_path: "C:\\Vault\\A.md" }, 3),
+			toolUse("r4", "Read", { file_path: "c:/vault/a.md" }, 4),
+		]);
+		expect(d.files.map((f) => [f.path, f.reads])).toEqual([
+			["/vault/Notes/A.md", 1],
+			["/vault/Notes/a.md", 1],
+			["C:\\Vault\\A.md", 2],
+		]);
+	});
+
+	it("leave sidechain records in the main file out of the lead's prompts and to-dos", () => {
+		const side = { isSidechain: true };
+		const d = recap([
+			user("Go", 0),
+			toolUse("t1", "TodoWrite", { todos: [{ content: "Lead's", status: "pending" }] }, 1),
+			{ ...user("Sub-agent brief", 2), ...side },
+			{ ...toolUse("t2", "TodoWrite", { todos: [{ content: "Sub-agent's", status: "pending" }] }, 3), ...side },
+		]);
+		expect(d.prompts.map((p) => p.text)).toEqual(["Go"]);
+		expect(d.todos).toEqual([{ content: "Lead's", status: "pending" }]);
+	});
+
+	it("make quoted Templater and Dataview commands inert", () => {
+		const d = recap([
+			user("Run <% tp.system.prompt() %> please", 0),
+			toolUse("b", "Bash", { command: "x" }, 1),
+			toolResult("b", 2, true, "$= dv.pages()"),
+		]);
+		d.title = "Title <% evil %>";
+		const md = recapMarkdown(d, links);
+		expect(md).not.toContain("<%");
+		expect(md).toContain("`\u200b$= dv.pages()`");
+		expect(JSON.stringify(recapProperties(d, links))).not.toContain("<%");
+	});
+});
