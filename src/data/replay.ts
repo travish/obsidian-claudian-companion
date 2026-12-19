@@ -364,14 +364,15 @@ export class ReplayPlayer {
  * The marker Previous (`-1`) or Next (`1`) goes to: an index into `markers` (in timeline order), or
  * -1 if there is none. `index` is the marker last stepped to; while the position is still at it,
  * stepping moves one marker on, so markers at the same position (three sub-agents started by one
- * message) are each visited. Otherwise it is the nearest marker strictly before or after `pos`.
+ * message) are each visited. Otherwise it is the nearest marker strictly before or after `pos`;
+ * Next from the very start also takes markers at position 0 (the first prompt is usually there).
  */
 export function stepMarker(markers: readonly { at: number }[], pos: number, index: number | undefined, dir: -1 | 1): number {
 	if (index !== undefined && markers[index]?.at === pos) {
 		const j = index + dir;
 		return j >= 0 && j < markers.length ? j : -1;
 	}
-	if (dir > 0) return markers.findIndex((m) => m.at > pos);
+	if (dir > 0) return markers.findIndex((m) => m.at > pos || (pos <= 0 && m.at === 0));
 	for (let i = markers.length - 1; i >= 0; i--) if (markers[i].at < pos) return i;
 	return -1;
 }

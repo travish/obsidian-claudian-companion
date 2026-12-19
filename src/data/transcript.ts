@@ -421,9 +421,11 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 						const web = webInfo(call.name, extra, block.content);
 						if (web) call.web = web;
 						if (extra) applyTaskResult(model, call, extra, t);
-						if (isMain && call.name === "ExitPlanMode") planFromResult(model, extra, call.isError, t);
+						// A result without a timestamp counts from its call, like call.end: plan news at time 0 would be
+						// rejected as older than the call's.
+						if (isMain && call.name === "ExitPlanMode") planFromResult(model, extra, call.isError, call.end);
 						// Only once: a re-read result mustn't apply an edit twice.
-						else if (isMain && firstResult) planFromFileResult(model, call.name, call.input, call.isError, t);
+						else if (isMain && firstResult) planFromFileResult(model, call.name, call.input, call.isError, call.end);
 					}
 				}
 			}

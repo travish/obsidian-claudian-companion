@@ -153,6 +153,14 @@ describe("plan edits", () => {
 		expect(m.plan!.text).toBe("# One One");
 	});
 
+	it("take a result without a timestamp at its call's time", () => {
+		const FILE = "C:\\Users\\me\\.claude\\plans\\p.md";
+		const m = newSession("s1", "f", "d");
+		applyRecord(m, toolUse("w", "Write", { file_path: FILE, content: "# One" }, 5));
+		applyRecord(m, { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "w", content: "ok" }] } });
+		expect(m.plan!.text).toBe("# One");
+	});
+
 	it("can empty the plan", () => {
 		const FILE = "C:\\Users\\me\\.claude\\plans\\p.md";
 		const m = newSession("s1", "f", "d");
@@ -194,5 +202,15 @@ describe("stepping through markers", () => {
 		expect(stepMarker(ms, 500, 2, 1)).toBe(3);
 		expect(stepMarker(ms, 500, undefined, 1)).toBe(4); // no index: the next position
 		expect(stepMarker(ms, 950, undefined, 1)).toBe(-1);
+	});
+
+	it("start from a marker at position 0", () => {
+		const atStart = [{ at: 0 }, { at: 0 }, { at: 300 }];
+		expect(stepMarker(atStart, 0, undefined, 1)).toBe(0);
+		expect(stepMarker(atStart, 0, 0, 1)).toBe(1);
+		expect(stepMarker(atStart, 0, 1, -1)).toBe(0);
+		// Every record at one position: the markers can still be stepped through.
+		const one = [{ at: 0 }, { at: 0 }];
+		expect([stepMarker(one, 0, undefined, 1), stepMarker(one, 0, 0, 1), stepMarker(one, 0, 1, 1)]).toEqual([0, 1, -1]);
 	});
 });
