@@ -21,7 +21,15 @@ export function duration(ms: number): string {
 export function tokens(n: number): string {
 	if (n < 1000) return String(n);
 	if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
-	return `${(n / 1_000_000).toFixed(1)}M`;
+	// "1M", not "1.0M"; keep one decimal otherwise ("1.4M").
+	return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+}
+
+/** "512 B", "12 KB", "1.4 MB". */
+export function bytes(n: number): string {
+	if (n < 1024) return `${n} B`;
+	if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+	return `${(n / 1024 / 1024).toFixed(1).replace(/\.0$/, "")} MB`;
 }
 
 export function sessionTitle(v: SessionView): string {

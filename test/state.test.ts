@@ -73,3 +73,19 @@ describe("indicators", () => {
 		expect(ind.longTool?.id).toBe("b");
 	});
 });
+
+describe("classifyWithReason", () => {
+	it("explains why a session needs you", async () => {
+		const { classifyWithReason } = await import("../src/data/state");
+		const m = session();
+		toolUse(m, "p", "ExitPlanMode", 1);
+		expect(classifyWithReason(m, sec(2))).toEqual({ state: "needs-you", reason: "Wants you to approve a plan" });
+		const m2 = session();
+		toolUse(m2, "e", "Edit", 1);
+		expect(classifyWithReason(m2, sec(30)).reason).toBe("Probably waiting for permission to use Edit");
+		const m3 = session();
+		say(m3, "Ok?", 1);
+		expect(classifyWithReason(m3, sec(5)).reason).toBe("Ended its turn with a question");
+		expect(classifyWithReason(m3, sec(5)).state).toBe("needs-you");
+	});
+});

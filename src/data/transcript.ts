@@ -1,8 +1,16 @@
 import { promises as fsp } from "fs";
-import { Agent, DEFAULT_TEXT_LIMITS, MAIN_AGENT, SessionModel, TextLimits, ToolCall } from "./types";
+import { isMissing } from "./paths";
+import { keepImage, webInfo } from "./toolResults";
+import { testSummary } from "./testSummary";
+import { planFromAttachment, planFromResult, planFromToolUse } from "./plan";
+import { Agent, DEFAULT_TEXT_LIMITS, MAIN_AGENT, SessionModel, TextLimits, TITLE_RANK, TitleSource, ToolCall } from "./types";
 
 /** Keep memory bounded on long sessions. */
-const MAX_EVENTS = 600;
+export const MAX_EVENTS = 600;
+/** Tool calls remembered per agent for the inspector. */
+export const RECENT_TOOLS = 20;
+/** Characters kept of a sub-agent's final report (its spawn call's result), whatever the result limit. */
+export const REPORT_CHARS = 100_000;
 /** When first opening a big transcript, only read its tail. */
 export const INITIAL_TAIL_BYTES = 4 * 1024 * 1024;
 
@@ -16,6 +24,11 @@ export class JsonlTail {
 	private partial = "";
 	size = 0;
 	mtimeMs = 0;
+	/**
+	 * Byte offset where reading began on the first (or a post-truncation) read. Greater than 0 means
+	 * the head of the file was skipped, so its title and first prompt need `scanHead`.
+	 */
+	startOffset = 0;
 
 	constructor(public readonly path: string, private readonly initialTail = INITIAL_TAIL_BYTES) {}
 
@@ -23,31 +36,48 @@ export class JsonlTail {
 		let st;
 		try {
 			st = await fsp.stat(this.path);
-		} catch {
-			return [];
+		} catch (e) {
+			// A deleted transcript has nothing new; other errors must fail the poll
+			// rather than look like an empty session (see NeedsYouTracker).
+			if (isMissing(e)) return [];
+			throw e;
 		}
 		if (st.size === this.size && st.mtimeMs === this.mtimeMs && this.offset >= 0) return [];
+		// Work on local copies and commit them only after a successful read, so a
+		// failed open/read is retried in full on the next poll instead of being
+		// skipped as "unchanged".
+		let offset = this.offset;
+		let partial = this.partial;
 		let skipFirstLine = false;
-		if (this.offset < 0 || st.size < this.offset) {
+		let startOffset = this.startOffset;
+		if (offset < 0 || st.size < offset) {
 			// First read, or file was truncated/replaced.
-			this.offset = Math.max(0, st.size - this.initialTail);
-			skipFirstLine = this.offset > 0;
-			this.partial = "";
+			offset = Math.max(0, st.size - this.initialTail);
+			// The first line in the window may be partial, so it is dropped. Start one byte early: if that
+			// byte is a newline, the dropped "line" is empty and a line starting exactly at the window is kept.
+			if (offset > 0) offset--;
+			skipFirstLine = offset > 0;
+			startOffset = offset;
+			partial = "";
 		}
+		let text = "";
+		if (st.size > offset) {
+			const fh = await fsp.open(this.path, "r");
+			try {
+				const buf = Buffer.alloc(st.size - offset);
+				const { bytesRead } = await fh.read(buf, 0, buf.length, offset);
+				offset += bytesRead;
+				text = buf.subarray(0, bytesRead).toString("utf8");
+			} finally {
+				await fh.close();
+			}
+		}
+		this.offset = offset;
+		this.startOffset = startOffset;
+		this.partial = partial;
 		this.size = st.size;
 		this.mtimeMs = st.mtimeMs;
-		if (st.size === this.offset) return [];
-		const fh = await fsp.open(this.path, "r");
-		let text: string;
-		try {
-			const buf = Buffer.alloc(st.size - this.offset);
-			const { bytesRead } = await fh.read(buf, 0, buf.length, this.offset);
-			this.offset += bytesRead;
-			text = buf.subarray(0, bytesRead).toString("utf8");
-		} finally {
-			await fh.close();
-		}
-		return this.feed(text, skipFirstLine);
+		return text ? this.feed(text, skipFirstLine) : [];
 	}
 
 	/** Exposed for tests: splits text into parsed records. */
@@ -69,6 +99,92 @@ export class JsonlTail {
 	}
 }
 
+/** How much of a transcript's head to scan for its title and first prompt when only the tail was read. */
+export const HEAD_SCAN_BYTES = 1024 * 1024;
+const HEAD_CHUNK = 64 * 1024;
+/** How far past the scan limit to read to finish the line that crosses it. */
+const HEAD_OVERRUN = 1024 * 1024;
+
+export interface HeadInfo {
+	title?: { title: string; source: TitleSource };
+	firstPrompt?: string;
+	/** Bytes actually scanned. */
+	scanned: number;
+}
+
+/**
+ * Read the start of a transcript, up to `maxBytes`, for the session title and the first prompt the
+ * person typed. Stops early once both are found. Reads in chunks and only parses whole lines.
+ * A missing file gives an empty result; other errors are thrown (see `isMissing`).
+ */
+export async function scanHead(path: string, maxBytes = HEAD_SCAN_BYTES): Promise<HeadInfo> {
+	const info: HeadInfo = { scanned: 0 };
+	let fh;
+	try {
+		fh = await fsp.open(path, "r");
+	} catch (e) {
+		if (isMissing(e)) return info;
+		throw e;
+	}
+	const take = (line: string) => {
+		if (!line.trim()) return;
+		let rec: Rec;
+		try {
+			rec = JSON.parse(line);
+		} catch {
+			return;
+		}
+		// JSON.parse accepts `null`, numbers etc.; skip anything that isn't a record, as applyRecord does.
+		if (!rec || typeof rec !== "object" || rec.isSidechain) return;
+		const t = titleOf(rec);
+		// Keep the best-ranked title seen; for equal rank, the later one (as applyRecord would).
+		if (t && (!info.title || TITLE_RANK[t.source] >= TITLE_RANK[info.title.source])) info.title = t;
+		if (!info.firstPrompt) info.firstPrompt = userPromptText(rec);
+	};
+	try {
+		// Unfinished lines are kept as bytes and decoded only once complete, so a UTF-8 character
+		// split across two chunks isn't corrupted.
+		let pending = Buffer.alloc(0);
+		const buf = Buffer.alloc(HEAD_CHUNK);
+		// Past `maxBytes`, keep reading only to finish the line in progress (bounded by HEAD_OVERRUN):
+		// the tail reader skips that line, so stopping mid-line would lose it from both sides.
+		const hardLimit = maxBytes + HEAD_OVERRUN;
+		// `info.scanned - pending.length` is where the unfinished line starts. A line starting exactly at
+		// `maxBytes` is included too, in case the tail reader treated it as partial.
+		while (info.scanned - pending.length <= maxBytes && info.scanned < hardLimit) {
+			const { bytesRead } = await fh.read(buf, 0, Math.min(HEAD_CHUNK, hardLimit - info.scanned), info.scanned);
+			if (bytesRead === 0) break;
+			info.scanned += bytesRead;
+			const data = pending.length ? Buffer.concat([pending, buf.subarray(0, bytesRead)]) : buf.subarray(0, bytesRead);
+			let start = 0;
+			let nl: number;
+			while ((nl = data.indexOf(0x0a, start)) !== -1) {
+				take(data.toString("utf8", start, nl));
+				start = nl + 1;
+			}
+			pending = Buffer.from(data.subarray(start)); // copy: `buf` is reused
+			if (info.firstPrompt && info.title) break;
+		}
+	} finally {
+		await fh.close();
+	}
+	return info;
+}
+
+/**
+ * Merge what `scanHead` found into a model built from the tail. The head's first prompt is truly the
+ * first, so it replaces one taken from the tail. The head's title only applies if it outranks the
+ * tail's: for equal rank the tail's is newer.
+ */
+export function mergeHead(model: SessionModel, head: HeadInfo): void {
+	if (head.firstPrompt) model.firstPrompt = head.firstPrompt.slice(0, 200);
+	const t = head.title;
+	if (t && (!model.titleSource || TITLE_RANK[t.source] > TITLE_RANK[model.titleSource])) {
+		model.title = t.title;
+		model.titleSource = t.source;
+	}
+}
+
 export function newSession(id: string, file: string, projectDir: string, limits: TextLimits = DEFAULT_TEXT_LIMITS): SessionModel {
 	return {
 		limits,
@@ -80,11 +196,27 @@ export function newSession(id: string, file: string, projectDir: string, limits:
 		events: [],
 		lastActivity: 0,
 		countedMessages: new Set(),
+		seenToolIds: new Set(),
+		tasks: new Map(),
+		pendingTaskEnds: new Map(),
+		imageToolIds: [],
 	};
 }
 
 export function newAgent(id: string, name: string, isMain: boolean): Agent {
-	return { id, name, isMain, outputTokens: 0, contextTokens: 0, firstActivity: 0, lastActivity: 0, finished: false };
+	return {
+		id,
+		name,
+		isMain,
+		outputTokens: 0,
+		contextTokens: 0,
+		firstActivity: 0,
+		lastActivity: 0,
+		finished: false,
+		toolCounts: {},
+		failedTools: 0,
+		recentToolIds: [],
+	};
 }
 
 type Rec = Record<string, any>;
@@ -98,6 +230,35 @@ function ts(rec: Rec): number {
 function isInjected(text: string): boolean {
 	const t = text.trimStart();
 	return t.startsWith("<") || t.startsWith("[Request interrupted") || t.startsWith("Caveat:");
+}
+
+/** The text a person typed in a user record, or undefined (meta records, tool results only, injected text). */
+export function userPromptText(rec: Rec): string | undefined {
+	if (rec?.type !== "user" || rec.isMeta) return undefined;
+	const content = rec.message?.content;
+	let text = "";
+	if (typeof content === "string") text = content;
+	else if (Array.isArray(content)) {
+		for (const block of content as Rec[]) {
+			if (block?.type === "text" && typeof block.text === "string") text += (text ? "\n" : "") + block.text;
+		}
+	}
+	return text && !isInjected(text) ? text : undefined;
+}
+
+/** A session title carried by a title record, with its source. */
+export function titleOf(rec: Rec): { title: string; source: TitleSource } | undefined {
+	if (rec?.type === "custom-title" && rec.customTitle) return { title: String(rec.customTitle), source: "custom" };
+	if (rec?.type === "ai-title" && rec.aiTitle) return { title: String(rec.aiTitle), source: "ai" };
+	if (rec?.type === "summary" && rec.summary) return { title: String(rec.summary), source: "summary" };
+	return undefined;
+}
+
+/** Set the title unless the current one comes from a higher-ranked source (e.g. keep a rename over an AI title). */
+export function setTitle(model: SessionModel, title: string, source: TitleSource): void {
+	if (model.titleSource && TITLE_RANK[model.titleSource] > TITLE_RANK[source]) return;
+	model.title = title;
+	model.titleSource = source;
 }
 
 function resultText(content: unknown): string {
@@ -115,6 +276,71 @@ function clip(s: string, n: number): string {
 	return n > 0 && s.length > n ? s.slice(0, n) + "\n…" : s;
 }
 
+/** Record a background command started by `call`, or the end of one stopped with TaskStop. */
+function applyTaskResult(model: SessionModel, call: ToolCall, extra: Rec, t: number) {
+	const id = extra.backgroundTaskId;
+	const path = extra.backgroundOutputPath;
+	if (typeof id === "string" && id && typeof path === "string" && path) {
+		call.taskId = id;
+		if (!model.tasks.has(id)) {
+			model.tasks.set(id, { id, toolId: call.id, agentId: call.agentId, outputPath: path, start: t || call.start });
+			const early = model.pendingTaskEnds.get(id);
+			if (early) {
+				model.pendingTaskEnds.delete(id);
+				endTask(model, id, early.t, early.status, early.summary);
+			}
+		}
+		return;
+	}
+	if (call.name === "TaskStop" && typeof extra.task_id === "string") endTask(model, extra.task_id, t, "stopped");
+}
+
+function endTask(model: SessionModel, id: string, t: number, status?: string, summary?: string) {
+	const task = model.tasks.get(id);
+	if (!task) {
+		// Keep it for a start that may still come (bounded: these are rare).
+		if (!model.pendingTaskEnds.has(id) && model.pendingTaskEnds.size < 100) model.pendingTaskEnds.set(id, { t, status, summary });
+		return;
+	}
+	if (task.end !== undefined) return;
+	task.end = t || task.start;
+	task.status = status;
+	task.summary = summary;
+	// Its call was kept past eviction only while the command ran: drop both if its event is gone.
+	if (!model.events.some((e) => e.toolId === task.toolId)) {
+		model.tools.delete(task.toolId);
+		model.tasks.delete(id);
+	}
+}
+
+/**
+ * The starting call of background command `taskId` if it has ended and no other tool call (of
+ * `forAgent`, if given) has started since: a screen that was showing it keeps it up to show how it ended.
+ */
+export function justEndedTaskCall(model: SessionModel, taskId: string, forAgent?: string): ToolCall | undefined {
+	const task = model.tasks.get(taskId);
+	if (!task || task.end === undefined || (forAgent && task.agentId !== forAgent)) return undefined;
+	const end = task.end;
+	const later = model.events.some((e) => e.toolId && e.toolId !== task.toolId && e.ts > end && (!forAgent || e.agentId === forAgent));
+	return later ? undefined : model.tools.get(task.toolId);
+}
+
+function runningTask(model: SessionModel, call: ToolCall): boolean {
+	const task = call.taskId ? model.tasks.get(call.taskId) : undefined;
+	return !!task && task.end === undefined;
+}
+
+/** Parse a `<task-notification>` user record: Claude Code's report that a background task ended. */
+export function taskNotification(content: unknown): { id: string; status?: string; summary?: string } | undefined {
+	let text = "";
+	if (typeof content === "string") text = content;
+	else if (Array.isArray(content)) for (const b of content as Rec[]) if (b?.type === "text" && typeof b.text === "string") text += b.text;
+	if (!text.includes("<task-notification>")) return undefined;
+	const tag = (name: string) => text.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`))?.[1]?.trim();
+	const id = tag("task-id");
+	return id ? { id, status: tag("status"), summary: tag("summary") } : undefined;
+}
+
 function touch(model: SessionModel, agent: Agent, t: number) {
 	if (!t) return;
 	if (!agent.firstActivity) agent.firstActivity = t;
@@ -130,17 +356,26 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 
 	switch (rec.type) {
 		case "ai-title":
-			if (isMain && rec.aiTitle) model.title = rec.aiTitle;
-			return;
 		case "custom-title":
-			if (isMain && rec.customTitle) model.title = rec.customTitle;
+		case "summary": {
+			const found = isMain ? titleOf(rec) : undefined;
+			if (found) setTitle(model, found.title, found.source);
 			return;
-		case "summary":
-			if (isMain && rec.summary && !model.title) model.title = rec.summary;
-			return;
+		}
 		case "cost-state":
 			if (isMain && typeof rec.totalCostUSD === "number") model.costUSD = rec.totalCostUSD;
 			return;
+		case "queue-operation":
+		case "attachment": {
+			// A task that ends while the agent is busy is queued: "enqueue" is written when it ends,
+			// then an attachment when the agent takes it. (When idle, it arrives as a user record.)
+			const queued = rec.type === "queue-operation" ? (rec.operation === "enqueue" ? rec.content : undefined) : rec.attachment?.type === "queued_command" ? rec.attachment.prompt : undefined;
+			const notice = taskNotification(queued);
+			if (notice) endTask(model, notice.id, ts(rec), notice.status, notice.summary);
+			// Sidechain records in the main file belong to older-style sub-agents.
+			if (isMain && rec.type === "attachment" && !rec.isSidechain) planFromAttachment(model, rec.attachment, ts(rec));
+			return;
+		}
 		case "user":
 		case "assistant":
 			break;
@@ -160,27 +395,43 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 	if (rec.type === "user") {
 		if (rec.isMeta) return;
 		const content = msg.content;
-		let promptText = "";
-		if (typeof content === "string") {
-			promptText = content;
-		} else if (Array.isArray(content)) {
+		const promptText = userPromptText(rec) ?? "";
+		const notice = taskNotification(content);
+		if (notice) endTask(model, notice.id, t, notice.status, notice.summary);
+		// `toolUseResult` describes the record's tool result; only trust it when there is exactly one.
+		const results = Array.isArray(content) ? (content as Rec[]).filter((b) => b?.type === "tool_result").length : 0;
+		const extra: Rec | undefined = results === 1 && rec.toolUseResult && typeof rec.toolUseResult === "object" ? rec.toolUseResult : undefined;
+		if (Array.isArray(content)) {
 			for (const block of content as Rec[]) {
 				if (block?.type === "tool_result") {
 					const call = model.tools.get(block.tool_use_id);
 					if (call) {
+						const firstResult = call.end === undefined;
 						call.end = t || call.start;
 						call.isError = !!block.is_error;
-						call.result = clip(resultText(block.content), model.limits.resultChars);
+						// A spawn call's result is the sub-agent's final report: keep far more of it.
+						const limit = isAgentTool(call.name) ? REPORT_CHARS : model.limits.resultChars;
+						const text = resultText(block.content);
+						call.result = clip(text, limit);
+						// Runners print their summary last, which clipping can cut: look at the whole output.
+						if (isShellTool(call.name)) call.tests = testSummary(text);
+						const owner = model.agents.get(call.agentId);
+						if (owner && firstResult && call.isError) owner.failedTools++;
+						keepImage(model, call, block.content);
+						const web = webInfo(call.name, extra, block.content);
+						if (web) call.web = web;
+						if (extra) applyTaskResult(model, call, extra, t);
+						if (isMain && call.name === "ExitPlanMode") planFromResult(model, extra, call.isError, t);
 					}
-				} else if (block?.type === "text" && typeof block.text === "string") {
-					promptText += (promptText ? "\n" : "") + block.text;
 				}
 			}
 		}
 		touch(model, agent, t);
 		if (isMain) model.lastRole = "user";
-		if (promptText && !isInjected(promptText)) {
+		if (promptText) {
 			if (isMain && !model.firstPrompt) model.firstPrompt = promptText.slice(0, 200);
+			if (!isMain && agent.firstPrompt === undefined) agent.firstPrompt = clip(promptText, REPORT_CHARS);
+			if (isMain) model.lastPrompt = clip(promptText, model.limits.messageChars);
 			pushEvent(model, { kind: "prompt", agentId, ts: t, text: clip(promptText, model.limits.messageChars) });
 		}
 		return;
@@ -210,6 +461,7 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 		if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) {
 			const text = block.text.trim();
 			if (isMain) model.lastSay = text;
+			else agent.lastSay = clip(text, REPORT_CHARS);
 			pushEvent(model, { kind: "say", agentId, ts: t, text: clip(text, model.limits.messageChars) });
 		} else if (block?.type === "tool_use" && block.id) {
 			const call: ToolCall = {
@@ -219,7 +471,16 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 				input: (block.input ?? {}) as Record<string, unknown>,
 				start: t,
 			};
+			// A replayed record (e.g. a transcript re-read after truncation) must not replace the
+			// existing call: that would drop its result and let a replayed failure count twice.
+			// `seenToolIds` outlives eviction from `model.tools` (see pushEvent), so old calls stay deduplicated.
+			if (model.seenToolIds.has(call.id)) continue;
+			model.seenToolIds.add(call.id);
+			agent.toolCounts[call.name] = (agent.toolCounts[call.name] ?? 0) + 1;
+			agent.recentToolIds.push(call.id);
+			if (agent.recentToolIds.length > RECENT_TOOLS) agent.recentToolIds.shift();
 			model.tools.set(call.id, call);
+			if (isMain) planFromToolUse(model, call.name, call.input, t);
 			pushEvent(model, { kind: "tool", agentId, ts: t, toolId: call.id });
 		}
 	}
@@ -236,10 +497,18 @@ function pushEvent(model: SessionModel, ev: SessionModel["events"][number]) {
 		for (const d of dropped) {
 			if (!d.toolId) continue;
 			const call = model.tools.get(d.toolId);
-			// Keep pending calls and calls that spawned sub-agents.
-			if (call && call.end !== undefined && !isAgentTool(call.name)) model.tools.delete(d.toolId);
+			// Keep pending calls, calls that spawned sub-agents, and calls whose background command still
+			// runs (the shared screen shows its output); endTask removes the latter once it ends.
+			if (call && call.end !== undefined && !isAgentTool(call.name) && !runningTask(model, call)) {
+				model.tools.delete(d.toolId);
+				if (call.taskId) model.tasks.delete(call.taskId); // a finished background command goes with its call
+			}
 		}
 	}
+}
+
+export function isShellTool(name: string): boolean {
+	return name === "Bash" || name === "PowerShell";
 }
 
 export function isAgentTool(name: string): boolean {

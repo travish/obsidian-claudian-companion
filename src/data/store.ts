@@ -1,8 +1,8 @@
 import { Events } from "obsidian";
 import { join } from "path";
-import { JsonlTail, applyRecord, linkSubagent, newSession, registerSubagent, SubagentMeta } from "./transcript";
+import { HEAD_SCAN_BYTES, JsonlTail, applyRecord, linkSubagent, mergeHead, newSession, registerSubagent, scanHead, setTitle, SubagentMeta } from "./transcript";
 import { agentIdFromFile, encodeProjectDir, listDirs, listFiles, readJson, resolveClaudeDir, sessionIdFromFile } from "./paths";
-import { classify, currentTool, indicators, ClassifyOptions } from "./state";
+import { classifyWithReason, currentTool, indicators, ClassifyOptions } from "./state";
 import { LiveStatus, SessionModel, SessionView, STATE_ORDER, TextLimits } from "./types";
 
 export interface StoreOptions {
@@ -24,16 +24,19 @@ interface Tracked {
 	main: JsonlTail;
 	subs: Map<string, JsonlTail>;
 	subMetaChecked: Map<string, number>;
+	/** Whether the skipped head of a large main transcript was scanned for title and first prompt. */
+	headScanned: boolean;
 }
 
 /**
  * Watches Claude Code transcripts by polling (fs.watch is unreliable on
  * Windows and network drives) and keeps a parsed model per session.
- * Emits "changed" after any poll that read new data.
+ * Emits "changed" after every successful poll, and "poll-failed" when a poll
+ * could not read the transcripts (the previous sessions are kept).
  */
 export class SessionStore extends Events {
 	private tracked = new Map<string, Tracked>();
-	private live = new Map<string, LiveStatus>();
+	private live: Map<string, LiveStatus> = new Map();
 	private timer: number | undefined;
 	private polling = false;
 	private views: SessionView[] = [];
@@ -99,8 +102,15 @@ export class SessionStore extends Events {
 			this.recompute();
 			this.trigger("changed", changed);
 		} catch (e) {
+			// Log once per distinct error, not every poll, if a folder stays unreadable.
+			if (String(e) !== this.lastError) console.error("[claudian-companion] poll failed", e);
 			this.lastError = String(e);
-			console.error("[claudian-companion] poll failed", e);
+			// Records read before the failure are already applied to the session models (they are
+			// real transcript data), so re-derive state, reasons and current tools from them. Otherwise
+			// the published views would pair new tool results with the previous poll's state.
+			this.recompute();
+			// Listeners must still not treat this as a confirmed snapshot; see NeedsYouTracker.pollFailed().
+			this.trigger("poll-failed", e);
 		} finally {
 			this.polling = false;
 		}
@@ -132,6 +142,7 @@ export class SessionStore extends Events {
 						main: new JsonlTail(f.path),
 						subs: new Map(),
 						subMetaChecked: new Map(),
+						headScanned: false,
 					};
 					t.model.agents.get("main")!.name = this.opts.leadName || "Lead";
 					this.tracked.set(id, t);
@@ -153,6 +164,12 @@ export class SessionStore extends Events {
 		const recs = await t.main.read();
 		for (const r of recs) applyRecord(t.model, r as Record<string, unknown>);
 		if (recs.length) changed = true;
+		// Large transcripts are read from the tail only: scan the head once for the title and first prompt (#3).
+		if (t.main.startOffset > 0 && !t.headScanned) {
+			mergeHead(t.model, await scanHead(t.model.file, Math.min(HEAD_SCAN_BYTES, t.main.startOffset)));
+			t.headScanned = true;
+			changed = true;
+		}
 
 		const subDir = join(t.model.projectDir, t.model.id, "subagents");
 		const subFiles = await listFiles(subDir, (n) => n.startsWith("agent-") && n.endsWith(".jsonl"));
@@ -166,9 +183,10 @@ export class SessionStore extends Events {
 			}
 			// Re-read meta when the transcript changes (it flips `finished`).
 			if (t.subMetaChecked.get(agentId) !== f.mtimeMs) {
-				t.subMetaChecked.set(agentId, f.mtimeMs);
 				const meta = await readJson<SubagentMeta>(f.path.replace(/\.jsonl$/, ".meta.json"));
 				registerSubagent(t.model, agentId, meta);
+				// Cache only after a successful read, so a failed read is retried next poll.
+				t.subMetaChecked.set(agentId, f.mtimeMs);
 			}
 			const subRecs = await tail.read();
 			for (const r of subRecs) applyRecord(t.model, r as Record<string, unknown>, agentId);
@@ -179,28 +197,35 @@ export class SessionStore extends Events {
 	}
 
 	private async readLive() {
-		this.live.clear();
+		// Build a new map and swap it in only on success, so a failed read keeps the last known statuses.
+		const live = new Map<string, LiveStatus>();
 		const files = await listFiles(join(this.claudeDir, "sessions"), (n) => n.endsWith(".json"));
 		for (const f of files) {
 			const s = await readJson<LiveStatus>(f.path);
 			if (!s?.sessionId) continue;
 			if (s.pid && !pidAlive(s.pid)) continue;
-			this.live.set(s.sessionId, s);
+			live.set(s.sessionId, s);
 		}
+		this.live = live;
 	}
 
 	private recompute() {
+		// Link sub-agents to their spawning calls first: a poll that failed after reading a
+		// completed Agent/Task result has already consumed those records and won't relink them.
+		for (const t of this.tracked.values()) for (const a of t.model.agents.values()) linkSubagent(t.model, a);
 		const now = Date.now();
 		const opts = this.classifyOptions;
 		this.views = [...this.tracked.values()]
 			.filter((t) => t.model.lastActivity > 0)
 			.map((t) => {
 				const live = this.live.get(t.model.id);
-				if (live?.name && !t.model.title) t.model.title = live.name;
+				if (live?.name && !t.model.title) setTitle(t.model, live.name, "live");
+				const { state, reason } = classifyWithReason(t.model, now, live, opts);
 				return {
 					model: t.model,
 					live,
-					state: classify(t.model, now, live, opts),
+					state,
+					reason,
 					indicators: indicators(t.model, now, opts),
 					currentTool: currentTool(t.model),
 				};

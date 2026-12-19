@@ -33,27 +33,40 @@ export function classify(
 	live?: LiveStatus,
 	opts: ClassifyOptions = DEFAULT_CLASSIFY,
 ): SessionState {
+	return classifyWithReason(model, now, live, opts).state;
+}
+
+/** Like `classify`, plus a short human-readable reason when the state is `needs-you`. */
+export function classifyWithReason(
+	model: SessionModel,
+	now: number,
+	live?: LiveStatus,
+	opts: ClassifyOptions = DEFAULT_CLASSIFY,
+): { state: SessionState; reason?: string } {
 	const age = now - model.lastActivity;
 	const liveStatus = live?.status?.toLowerCase() ?? "";
 	const pending = pendingTools(model).filter((c) => !isAgentTool(c.name) || age < opts.doneMs);
+	const needs = (reason: string) => ({ state: "needs-you" as const, reason });
 
-	if (/wait|input|permission|block|attention/.test(liveStatus)) return "needs-you";
+	if (/wait|input|permission|block|attention/.test(liveStatus)) return needs(`Status: ${live?.status}`);
 	if (age < opts.doneMs) {
-		if (pending.some((c) => ASKING_TOOLS.has(c.name))) return "needs-you";
-		if (pending.some((c) => !SLOW_TOOLS.has(c.name) && now - c.start > PERMISSION_HINT_MS)) return "needs-you";
+		const asking = pending.find((c) => ASKING_TOOLS.has(c.name));
+		if (asking) return needs(asking.name === "ExitPlanMode" ? "Wants you to approve a plan" : "Has a question for you");
+		const blocked = pending.find((c) => !SLOW_TOOLS.has(c.name) && now - c.start > PERMISSION_HINT_MS);
+		if (blocked) return needs(`Probably waiting for permission to use ${blocked.name}`);
 	}
-	if (liveStatus === "busy") return "working";
-	if (pending.length > 0 && age < opts.doneMs) return "working";
+	if (liveStatus === "busy") return { state: "working" };
+	if (pending.length > 0 && age < opts.doneMs) return { state: "working" };
 
 	const turnEnded = model.lastRole === "assistant" && model.lastStopReason !== "tool_use" && model.lastStopReason !== null;
-	if (!turnEnded && age < RECENT_MS) return "working";
+	if (!turnEnded && age < RECENT_MS) return { state: "working" };
 	// Prompt sent, model hasn't answered yet.
-	if (model.lastRole === "user" && age < opts.idleMs) return "working";
+	if (model.lastRole === "user" && age < opts.idleMs) return { state: "working" };
 
-	if (age >= opts.doneMs) return "done";
-	if (age >= opts.idleMs) return "idle";
-	if (turnEnded && model.lastSay?.trimEnd().endsWith("?")) return "needs-you";
-	return "waiting";
+	if (age >= opts.doneMs) return { state: "done" };
+	if (age >= opts.idleMs) return { state: "idle" };
+	if (turnEnded && model.lastSay?.trimEnd().endsWith("?")) return needs("Ended its turn with a question");
+	return { state: "waiting" };
 }
 
 export function indicators(model: SessionModel, now: number, opts: ClassifyOptions = DEFAULT_CLASSIFY): Indicators {

@@ -1,5 +1,7 @@
 import { App, PluginSettingTab, Setting } from "obsidian";
 import type ClaudianCompanionPlugin from "./main";
+import { parseClock } from "./data/needsYou";
+import { DEFAULT_WINDOW, LARGE_WINDOW, parseOverrides } from "./data/models";
 
 export interface CompanionSettings {
 	claudeDir: string;
@@ -18,6 +20,18 @@ export interface CompanionSettings {
 	storedMessageChars: number;
 	/** Text kept per tool result when reading transcripts (0 = no limit). */
 	storedResultChars: number;
+	/** Alert when a session starts needing you. */
+	notifyEnabled: boolean;
+	/** Also send a desktop notification when Obsidian isn't focused. */
+	notifyDesktop: boolean;
+	quietHoursEnabled: boolean;
+	/** "HH:MM", local time. */
+	quietStart: string;
+	quietEnd: string;
+	/** Context window overrides, one `model = tokens` per line (see data/models.ts). */
+	contextWindows: string;
+	/** Vault folder that "Save as note" writes plans to. */
+	planFolder: string;
 }
 
 type NumericKey = "feedPreviewChars" | "feedPreviewLines" | "storedMessageChars" | "storedResultChars";
@@ -35,6 +49,13 @@ export const DEFAULT_SETTINGS: CompanionSettings = {
 	feedPreviewLines: 3,
 	storedMessageChars: 2000,
 	storedResultChars: 6000,
+	notifyEnabled: true,
+	notifyDesktop: true,
+	quietHoursEnabled: false,
+	quietStart: "22:00",
+	quietEnd: "07:00",
+	contextWindows: "",
+	planFolder: "Claude plans",
 };
 
 export class CompanionSettingTab extends PluginSettingTab {
@@ -114,6 +135,98 @@ export class CompanionSettingTab extends PluginSettingTab {
 					s.leadName = v.slice(0, 24);
 					await save();
 				}),
+			);
+
+		new Setting(containerEl).setName("Notifications").setHeading();
+		new Setting(containerEl)
+			.setName("Notify when a session needs you")
+			.setDesc("Shows a notice when an agent asks a question, wants a plan approved, is probably waiting for permission, or ends its turn with a question. Click it to open the live call.")
+			.addToggle((t) =>
+				t.setValue(s.notifyEnabled).onChange(async (v) => {
+					s.notifyEnabled = v;
+					await save();
+				}),
+			);
+		new Setting(containerEl)
+			.setName("Desktop notifications")
+			.setDesc("Also notify through your operating system when Obsidian isn't the focused window.")
+			.addToggle((t) =>
+				t.setValue(s.notifyDesktop).onChange(async (v) => {
+					s.notifyDesktop = v;
+					await save();
+				}),
+			);
+		new Setting(containerEl)
+			.setName("Quiet hours")
+			.setDesc("No notifications between these times (24-hour, local time). The status bar and board still update.")
+			.addToggle((t) =>
+				t.setValue(s.quietHoursEnabled).onChange(async (v) => {
+					s.quietHoursEnabled = v;
+					await save();
+				}),
+			)
+			.addText((t) => {
+				t.setPlaceholder("22:00").setValue(s.quietStart).onChange(async (v) => {
+					if (parseClock(v) === undefined) return;
+					s.quietStart = v.trim();
+					await save();
+				});
+				t.inputEl.size = 5;
+				t.inputEl.setAttr("aria-label", "Quiet hours start");
+			})
+			.addText((t) => {
+				t.setPlaceholder("07:00").setValue(s.quietEnd).onChange(async (v) => {
+					if (parseClock(v) === undefined) return;
+					s.quietEnd = v.trim();
+					await save();
+				});
+				t.inputEl.size = 5;
+				t.inputEl.setAttr("aria-label", "Quiet hours end");
+			});
+		new Setting(containerEl)
+			.setName("Test notification")
+			.setDesc("Send a sample alert to check how notifications look on this device.")
+			.addButton((b) => b.setButtonText("Send test").onClick(() => this.plugin.sendTestNotification()));
+
+		new Setting(containerEl).setName("Context gauge").setHeading();
+		const ctxSetting = new Setting(containerEl).setName("Context window overrides");
+		const describe = (text: string) => {
+			const bad = parseOverrides(text).badLines;
+			ctxSetting.setDesc(
+				createFragment((f) => {
+					f.appendText(
+						`One model per line as "model = tokens", e.g. "claude-opus-4-5 = 1m". Current models default to ${LARGE_WINDOW / 1_000_000}M tokens, ` +
+							`older and unknown ones to ${DEFAULT_WINDOW / 1_000}k; past that, a 1M window is assumed. Lines starting with # are ignored.`,
+					);
+					if (bad.length) f.createDiv({ cls: "mod-warning", text: `Can't read line ${bad.join(", ")}.` });
+				}),
+			);
+		};
+		describe(this.plugin.settings.contextWindows);
+		ctxSetting.addTextArea((t) => {
+			t.setPlaceholder("claude-opus-4-5 = 1m")
+				.setValue(this.plugin.settings.contextWindows)
+				.onChange(async (v) => {
+					this.plugin.settings.contextWindows = v;
+					describe(v);
+					await this.plugin.saveSettings();
+				});
+			t.inputEl.rows = 3;
+			t.inputEl.setAttr("aria-label", "Context window overrides");
+		});
+
+		new Setting(containerEl).setName("Plans").setHeading();
+		new Setting(containerEl)
+			.setName("Plan folder")
+			.setDesc(`Where "Save as note" puts a session's plan, relative to the vault. Empty means the vault's top folder. Default "${DEFAULT_SETTINGS.planFolder}".`)
+			.addText((t) =>
+				t
+					.setPlaceholder(DEFAULT_SETTINGS.planFolder)
+					.setValue(s.planFolder)
+					.onChange(async (v) => {
+						s.planFolder = v;
+						await save();
+					}),
 			);
 
 		new Setting(containerEl).setName("Text limits").setHeading();

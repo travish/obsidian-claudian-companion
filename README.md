@@ -5,8 +5,18 @@ A companion plugin for [Claudian](https://github.com/YishenTu/claudian) that let
 Claudian runs Claude Code through the Agent SDK, so every chat is written as a normal Claude Code transcript under `~/.claude/projects/<vault-folder>/`. Claudian Companion reads those transcripts (read-only, nothing leaves your machine, no Claude calls) and shows:
 
 - **Sessions board**: every recent session grouped by state: *Needs you*, *Working*, *Your turn*, *Idle*, *Done*. Each card shows the title, the current tool, output tokens (⚡), sub-agents (👥), and indicators: ⏳ tool running over a minute, 💤 quiet mid-turn, ✗ failed tool calls, ♻ repeating the same call.
-- **Live call**: the session as a call. The lead agent and its sub-agents appear as tiles in a tree, and whoever is talking gets the spotlight. A *shared screen* shows the current tool: terminal output for Bash/PowerShell, a diff for Edit/Write, file contents for Read, the todo list for TodoWrite. File paths in the vault are clickable. Below it, a ticker shows what was said.
+- **Live call**: the session as a call. The lead agent and its sub-agents appear as tiles in a tree, and whoever is talking gets the spotlight. A *shared screen* shows the current tool: terminal output for Bash/PowerShell (with a pass/fail line when the output is from a test run), a diff for Edit/Write, file contents for Read, the todo list for TodoWrite, the URL, status and summary for WebFetch, the links and summary for WebSearch, the action and URL for browser tools (Claude in Chrome, Playwright and similar), and images that tools return or read. See [Shared screen](#shared-screen). File paths in the vault are clickable. Below it, a ticker shows what was said.
+- **Live background output**: when an agent runs a command in the background (or one is moved there after its 2-minute timeout), the shared screen follows the command's output as it is written, showing the last 200 lines, colour codes removed and progress bars collapsed to their latest state. It stops when the command finishes or is stopped, and shows how it ended. See [Background command output](#background-command-output).
+- **Plan**: when a session has a plan from plan mode, a collapsible *Plan* section in the call view shows it as Markdown, with its title, when it was last changed, and whether you approved it. It follows the plan file as Claude revises it. *Save as note* writes it to a vault folder with frontmatter. See [Plans](#plans).
+- **Agent inspector**: click an agent tile's ⓘ button (or double-click the tile) to open a detail panel:
+  - its model, start time, duration, output tokens and context use (e.g. 143k of 1M);
+  - its **brief** (the task it was given; for the lead, your latest prompt) and its **report** (a sub-agent's final result; for the lead, its last message), both rendered as Markdown in sections you can expand;
+  - the tools it used, with counts and failed calls, and its recent tool calls. Click one to show it on the shared screen, then **Back to live** to return.
+
+  A sub-agent's full report is kept (up to 100,000 characters) even when tool output is limited.
+- **Context gauge**: each tile shows `ctx NN%`, how full the agent's context window is, with a thin bar that turns amber above 70% and red above 90%, so you can see compaction coming. Current Claude models have a 1M-token window, older ones 200K. If an agent uses more than its model's listed window, a 1M window is assumed (this covers 1M-context variants). You can override any model in settings.
 - **Status bar**: live counts, which turn red when a session needs you.
+- **Notifications**: when a session starts needing you, a notice says which one and why (a question, a plan to approve, a likely permission prompt, or a turn that ended with a question). Click it, or use its **Open live call** button (reachable with the keyboard), to open that session in the live call. When Obsidian isn't the focused window you also get a desktop notification; clicking it brings Obsidian to the front, restoring it if minimized. Each session alerts once per wait, and quiet hours can silence alerts.
 
 CLI sessions started in the vault folder show up too.
 
@@ -15,10 +25,19 @@ CLI sessions started in the vault folder show up too.
 - *Claudian Companion: Open sessions board*
 - *Claudian Companion: Open live call*
 - *Claudian Companion: Refresh sessions now*
+- *Claudian Companion: Send a test notification*
 
 ## Settings
 
 Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project, look-back window, follow newest session, idle threshold, refresh interval, status bar, lead agent name.
+
+**Notifications:** on/off, desktop notifications (on), quiet hours (off; 22:00–07:00 by default), and a button to send a test notification.
+
+**Context gauge:** per-model window overrides, one per line, e.g. `claude-opus-4-5 = 1m` (also `400k` or `400000`). Lines starting with `#` are ignored, and unreadable lines are flagged.
+
+**Plans:** the folder *Save as note* writes to (`Claude plans`; empty means the vault's top folder).
+
+**Text limits:** feed preview length (300) and lines (3), stored message length (2000) and stored tool output length (6000); 0 means no limit.
 
 ## How state is worked out
 
@@ -26,6 +45,40 @@ Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project,
 - **Working**: a tool is running, the model is answering, or there was activity in the last 20s. Live CLI sessions also report `busy` in `~/.claude/sessions/`.
 - **Your turn**: the turn ended recently.
 - **Idle / Done**: quiet for the idle threshold / an hour.
+
+## Shared screen
+
+- **Images**: a Read of an image file in the vault is shown from the vault itself. Other images (screenshots, images outside the vault) come from the tool result in the transcript. PNG, JPEG, GIF and WebP up to about 1.5 MB are shown; SVG never is. Only the newest 4 images per session are kept in memory, since each is often half a megabyte; older calls say so instead.
+- **Test runs**: vitest, jest, pytest, cargo test, go test and mocha are recognised in shell output, including live background output. The line shows failed, passed and skipped counts from the runner's last summary. `go test` without `-v` counts packages.
+- **Web**: only `http` and `https` links are shown, and they open in your browser.
+- **Other tools** show their input as JSON, any image, and their result.
+
+## Plans
+
+Claude Code keeps each plan in a Markdown file in `~/.claude/plans`, named `<words>-of-<session id>.md`, and Claude writes and edits that file during plan mode. The transcript names the file in plan-mode attachments and in `ExitPlanMode`, and holds the plan text there too.
+
+The plugin shows the plan file when there is one, and re-reads it when it changes. It finds the file from the transcript, or by the session id in its name, which also covers plans from early in a very long session. Only Markdown files directly in the plans folder are read, and only for reading. Without a file, the plan text from the transcript is shown.
+
+*Save as note* creates a new note each time (`Title.md`, then `Title 2.md`…) and opens it. The frontmatter works with Bases:
+
+```yaml
+title: "Get the hotkeys into the menu"
+type: claude-plan
+session: "5b91ab46-…"
+date: 2026-12-18
+updated: "2026-12-18T14:03:10.000Z"
+project: "/path/to/project"
+approved: true
+plan-file: "brave-otter-of-5b91ab46-….md"
+```
+
+## Background command output
+
+Claude Code doesn't put a background command's output in the transcript. It writes it to a file and records that file in the transcript: in the tool result's `backgroundOutputPath` (with `backgroundTaskId`), when the command starts. The end is recorded as a `<task-notification>` with its status. It appears in a user record when the agent is idle, and in a `queue-operation` record (then an `attachment`) when the agent is busy. A command stopped by the agent shows up as a `TaskStop` call.
+
+The plugin uses the recorded path, so it doesn't depend on where Claude Code keeps these files. On Windows they are in `%TEMP%\claude\<project hash>\<session id>\tasks\<task id>.output`. On macOS and Linux they are in Claude Code's temporary folder; this hasn't been checked on those systems.
+
+The plugin only ever opens these files for reading. It reads only what was added since the last read, and the file's end on first sight. If a file is gone or can't be read, the screen says so and nothing else is affected. If a session's Claude Code process has gone and a command's output hasn't changed for 10 minutes, the command is no longer shown as running.
 
 ## Development
 
@@ -38,6 +91,18 @@ npm run dev       # watch, redeploying on every rebuild
 ```
 
 `deploy` assumes the repo lives at `<vault>/.dev/obsidian-claudian-companion`; set `OBSIDIAN_PLUGIN_DIR` to deploy elsewhere.
+
+## Releasing
+
+Branches flow `develop` → `preview` → `main`. Work branches start from `develop` and merge into `preview` with conventional-commit messages.
+
+- Every push to `preview` runs release-please. It keeps one release PR open into `main`, which bumps the version in `package.json`, `package-lock.json` and `manifest.json` and updates `CHANGELOG.md`. Before version 1.0, `feat` bumps the minor version and `fix` the patch. A `Release-As: x.y.z` commit footer sets the version by hand.
+- Merge commits repeat their PR's title, which release-please would list as a second entry. The build workflow removes changelog lines that point at merge commits (`scripts/dedupe-changelog.mjs`), from both `CHANGELOG.md` and the release PR's body.
+- Merging the release PR into `main` first tests and builds the plugin and checks that `manifest.json` carries the release version, so a failure leaves no release behind. Then it tags the release (`0.2.0`, with no `v`, as Obsidian expects) and attaches `main.js`, `manifest.json` and `styles.css` to the GitHub release. Those three files are what Obsidian installs.
+- Publishing stops if another merged release PR is still unpublished, because only the merged one was built and checked.
+- If the upload fails, use "Re-run failed jobs" on that run. To rebuild and re-attach the files to an existing release, run the publish-release workflow by hand with its tag.
+- After a release, a PR syncs `main` back into `develop`, and `preview` is moved forward to `main`.
+- `versions.json` maps a plugin version to the oldest Obsidian version it supports. Obsidian reads it only for apps older than `minAppVersion`, so add an entry only when `minAppVersion` changes.
 
 ## Credits
 

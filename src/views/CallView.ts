@@ -1,15 +1,24 @@
-import { ItemView, MarkdownRenderer, WorkspaceLeaf, setIcon } from "obsidian";
+import { Component, ItemView, MarkdownRenderer, Notice, TFile, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
+import { join } from "path";
+import { PlanLookup, newPlanLookup, occupiedPaths, planNote, planTitle, planViewKey, refreshPlanFile, safeFileName, uniqueNotePath, vaultFolder } from "../data/plan";
+import type { SessionModel } from "../data/types";
 import type ClaudianCompanionPlugin from "../main";
-import { Agent, MAIN_AGENT, STATE_LABEL, SessionEvent, SessionView, ToolCall } from "../data/types";
+import { Agent, BackgroundTask, MAIN_AGENT, STATE_LABEL, SessionEvent, SessionView, ToolCall } from "../data/types";
+import { OutputTail } from "../data/taskOutput";
 import { pendingTools } from "../data/state";
-import { isAgentTool } from "../data/transcript";
+import { isAgentTool, justEndedTaskCall } from "../data/transcript";
 import { duration, hue, relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
-import { CALL_VIEW, renderIndicators, stateBadge } from "./shared";
+import { CALL_VIEW, renderContextGauge, renderIndicators, stateBadge } from "./shared";
+import { contextUsage, overridesFrom } from "../data/models";
+import { AgentInspector } from "./AgentInspector";
+import { ScreenContext, callKey, renderTestSummary, renderToolBody } from "./screen";
+import { testSummary } from "../data/testSummary";
 
 const SPEAKING_MS = 8_000;
 const HIDE_FINISHED_MS = 2 * 60_000;
 const TICKER_LINES = 14;
-const SCREEN_MAX_LINES = 400;
+/** How often to look for a plan file named after the shown session, when the transcript names none. */
+const PLAN_SEARCH_MS = 10_000;
 
 interface CallState {
 	sessionId?: string;
@@ -19,12 +28,31 @@ export class CallView extends ItemView {
 	/** Pinned session; undefined = follow newest active (if the setting allows). */
 	private pinned: string | undefined;
 	private focusAgent: string | undefined;
+	/** Agent shown in the inspector panel. */
+	private inspectAgent: string | undefined;
+	/** Tool call picked in the inspector; shown on the shared screen instead of the live one. */
+	private screenToolId: string | undefined;
+	private inspector!: AgentInspector;
 	private showFinished = false;
 	private screenKey = "";
 	private tickerKey = "";
+	/** Output readers for background commands, by task id (see #5). */
+	private tails = new Map<string, OutputTail>();
+	/** Task ids whose output was read once more after they ended. */
+	private finalRead = new Set<string>();
+	/** The background command currently on the shared screen, if any. */
+	private shownTaskId?: string;
 	/** Feed lines the user expanded. Events live as long as the parsed session, so identity is stable. */
 	private expanded = new WeakSet<SessionEvent>();
-	private els!: { header: HTMLElement; stage: HTMLElement; screen: HTMLElement; ticker: HTMLElement };
+	private els!: { header: HTMLElement; stage: HTMLElement; inspector: HTMLElement; plan: HTMLElement; screen: HTMLElement; ticker: HTMLElement };
+	/** Plan files by session id (see #7), and when one was last looked for. */
+	private plans = new Map<string, { lookup: PlanLookup; busy?: boolean }>();
+	/** A plan is being saved; further clicks wait for it. */
+	private savingPlan = false;
+	private planOpen = false;
+	private planKey = "";
+	/** Owns the rendered plan's Markdown children, replaced on each redraw. */
+	private planComponent?: Component;
 
 	constructor(leaf: WorkspaceLeaf, private plugin: ClaudianCompanionPlugin) {
 		super(leaf);
@@ -46,8 +74,7 @@ export class CallView extends ItemView {
 
 	async setState(state: CallState, result: Parameters<ItemView["setState"]>[1]) {
 		this.pinned = state?.sessionId;
-		this.focusAgent = undefined;
-		this.screenKey = "";
+		this.resetSelection();
 		if (this.els) this.render();
 		await super.setState(state, result);
 	}
@@ -55,9 +82,43 @@ export class CallView extends ItemView {
 	/** Pin a session (from the board). */
 	showSession(sessionId: string | undefined) {
 		this.pinned = sessionId;
-		this.focusAgent = undefined;
-		this.screenKey = "";
+		this.resetSelection();
 		this.render();
+	}
+
+	/** Forget per-session selections when the shown session changes. */
+	private resetSelection() {
+		this.focusAgent = undefined;
+		this.inspectAgent = undefined;
+		this.screenToolId = undefined;
+		this.screenKey = "";
+	}
+
+	/** Apply a focus change without rebuilding the stage: tile highlight and the shared screen only. */
+	private refreshFocus() {
+		for (const el of Array.from(this.els.stage.querySelectorAll<HTMLElement>(".cc-tile"))) {
+			el.toggleClass("is-focused", el.dataset.agentId === this.focusAgent);
+		}
+		const v = this.current();
+		if (v) this.renderScreen(v, Date.now());
+	}
+
+	/**
+	 * Open (or, with undefined, close) the inspector. With `moveFocus`, keyboard focus follows:
+	 * into the panel when opening, back to the agent's ⓘ button when closing.
+	 */
+	inspect(agentId: string | undefined, moveFocus = false) {
+		const previous = this.inspectAgent;
+		this.inspectAgent = agentId;
+		this.render();
+		if (!moveFocus) return;
+		if (agentId) this.inspector.focus();
+		else if (previous) this.infoButton(previous)?.focus();
+	}
+
+	private infoButton(agentId: string): HTMLElement | undefined {
+		const tile = Array.from(this.els.stage.querySelectorAll<HTMLElement>(".cc-tile")).find((t) => t.dataset.agentId === agentId);
+		return tile?.querySelector<HTMLElement>(".cc-tile-info") ?? undefined;
 	}
 
 	async onOpen() {
@@ -67,10 +128,25 @@ export class CallView extends ItemView {
 		this.els = {
 			header: root.createDiv({ cls: "cc-call-header" }),
 			stage: root.createDiv({ cls: "cc-stage" }),
+			inspector: root.createDiv(),
+			plan: root.createDiv({ cls: "cc-plan" }),
 			screen: root.createDiv({ cls: "cc-screen" }),
 			ticker: root.createDiv({ cls: "cc-ticker" }),
 		};
+		this.inspector = new AgentInspector(this.els.inspector, {
+			app: this.app,
+			component: this,
+			leadName: () => this.plugin.settings.leadName || "Lead",
+			contextOverrides: () => overridesFrom(this.plugin.settings.contextWindows),
+			showTool: (id) => {
+				this.screenToolId = id;
+				this.screenKey = "";
+				this.render();
+			},
+			close: () => this.inspect(undefined, true),
+		});
 		this.registerEvent(this.plugin.store.on("changed", () => this.render()));
+		this.registerEvent(this.plugin.store.on("poll-failed", () => this.render()));
 		this.render();
 	}
 
@@ -86,16 +162,27 @@ export class CallView extends ItemView {
 		const now = Date.now();
 		this.renderHeader(v, now);
 		const { stage, screen, ticker } = this.els;
+		// The stage is rebuilt on every refresh; remember a focused ⓘ button so keyboard focus survives.
+		const active = document.activeElement as HTMLElement | null;
+		const focusedInfo = active?.matches(".cc-tile-info") && stage.contains(active) ? active.closest<HTMLElement>(".cc-tile")?.dataset.agentId : undefined;
 		stage.empty();
 		if (!v) {
 			stage.createDiv({ cls: "cc-empty", text: "Nobody's on the call yet. Start a Claudian chat or a Claude Code session in this vault." });
 			screen.empty();
 			ticker.empty();
+			this.inspector.clear();
+			this.clearPlan();
 			this.screenKey = "";
 			this.tickerKey = "";
 			return;
 		}
 		this.renderStage(v, now);
+		if (focusedInfo) this.infoButton(focusedInfo)?.focus();
+		if (this.inspectAgent && v.model.agents.has(this.inspectAgent))
+			this.inspector.render(v.model, this.inspectAgent, now, v.state === "working" || v.state === "needs-you");
+		else this.inspector.clear();
+		this.refreshPlan(v);
+		this.renderPlan(v);
 		this.renderScreen(v, now);
 		this.renderTicker(v);
 	}
@@ -167,10 +254,19 @@ export class CallView extends ItemView {
 		});
 		tile.style.setProperty("--cc-depth", String(depth));
 		tile.style.setProperty("--cc-hue", String(hue(a.isMain ? v.model.id : a.id)));
+		tile.dataset.agentId = a.id;
 		tile.onclick = () => {
 			this.focusAgent = this.focusAgent === a.id ? undefined : a.id;
+			this.screenToolId = undefined;
 			this.screenKey = "";
-			this.render();
+			// Update in place rather than re-rendering the stage: replacing the tile between the two
+			// clicks of a double-click would stop the browser from firing dblclick on it.
+			this.refreshFocus();
+		};
+		// Double-click (or the info button) opens the inspector; a single click still focuses the screen.
+		tile.ondblclick = (ev) => {
+			ev.preventDefault();
+			this.inspect(a.id);
 		};
 		avatar(tile.createDiv({ cls: "cc-avatar" }), a.isMain);
 		const body = tile.createDiv({ cls: "cc-tile-body" });
@@ -186,16 +282,112 @@ export class CallView extends ItemView {
 		else status.setText(relTime(a.lastActivity, now));
 		const stats = body.createDiv({ cls: "cc-tile-stats cc-muted" });
 		stats.createSpan({ text: `⚡ ${tokens(a.outputTokens)}` });
-		if (a.contextTokens) stats.createSpan({ text: `ctx ${tokens(a.contextTokens)}` });
+		const ctx = contextUsage(a.contextTokens, a.model, overridesFrom(this.plugin.settings.contextWindows));
+		if (ctx) renderContextGauge(stats, ctx);
 		if (a.model && !a.isMain) stats.createSpan({ text: a.model.replace(/^claude-/, "") });
+
+		const info = tile.createEl("button", {
+			cls: "clickable-icon cc-tile-info" + (this.inspectAgent === a.id ? " is-active" : ""),
+			attr: { "aria-label": this.inspectAgent === a.id ? "Close inspector" : `Inspect ${a.isMain ? "lead" : a.name}` },
+		});
+		setIcon(info, "info");
+		info.onclick = (ev) => {
+			ev.stopPropagation(); // don't also toggle screen focus
+			this.inspect(this.inspectAgent === a.id ? undefined : a.id, true);
+		};
+		info.ondblclick = (ev) => ev.stopPropagation();
+	}
+
+	/** The newest background command still running (for the focused agent, if any). */
+	private runningTaskCall(v: SessionView, forAgent: string | undefined, now: number): ToolCall | undefined {
+		let best: BackgroundTask | undefined;
+		for (const t of v.model.tasks.values()) {
+			if (forAgent && t.agentId !== forAgent) continue;
+			if (!this.taskLive(v, t, now) || !v.model.tools.has(t.toolId)) continue;
+			if (!best || t.start > best.start) best = t;
+		}
+		return best ? v.model.tools.get(best.toolId) : undefined;
+	}
+
+	/**
+	 * The background command the screen was showing, if it has ended since and no other tool has
+	 * started after that: it stays up for its final read and to show how it ended.
+	 */
+	private justEndedTaskCall(v: SessionView, forAgent: string | undefined): ToolCall | undefined {
+		return this.shownTaskId ? justEndedTaskCall(v.model, this.shownTaskId, forAgent) : undefined;
+	}
+
+	/**
+	 * Whether a background command still counts as running. Without an end record it normally is;
+	 * but if Claude Code is gone (no live status, session idle or done) and the output hasn't
+	 * changed for 10 minutes, it was most likely ended with the session.
+	 */
+	private taskLive(v: SessionView, task: BackgroundTask, now: number): boolean {
+		if (task.end !== undefined) return false;
+		if (v.live || v.state === "working" || v.state === "needs-you" || v.state === "waiting") return true;
+		const tail = this.tails.get(task.id);
+		if (!tail?.attempted) return true; // not read yet: no evidence either way
+		// No file timestamp (e.g. the file is gone): measure from the start instead.
+		const last = tail.mtimeMs || task.start;
+		return now - last < 10 * 60_000;
+	}
+
+	private tailFor(task: BackgroundTask): OutputTail {
+		let tail = this.tails.get(task.id);
+		if (!tail) this.tails.set(task.id, (tail = new OutputTail(task.outputPath)));
+		return tail;
+	}
+
+	/** Read new output while the command runs, then once more after it ends, then stop. */
+	private followTail(v: SessionView, task: BackgroundTask, tail: OutputTail, running: boolean) {
+		if (!running) {
+			if (this.finalRead.has(task.id)) return;
+			this.finalRead.add(task.id);
+		}
+		// The final read must not reuse a read that started before the last output was written.
+		void tail.read(!running).then(() => this.showTail(tail));
+	}
+
+	/**
+	 * Put the tail's text into the shared screen's output area, keeping it scrolled to the end.
+	 * Only applies if the screen still shows this tail's command (a read may finish after a switch).
+	 */
+	private showTail(tail: OutputTail, force = false) {
+		const out = this.els.screen.querySelector<HTMLElement>(".cc-task-output");
+		if (!out || out.dataset.path !== tail.path) return;
+		const shown = `${tail.version}:${tail.error ?? ""}`;
+		if (!force && out.dataset.shown === shown) return;
+		const atEnd = out.scrollHeight - out.scrollTop - out.clientHeight < 8;
+		out.dataset.shown = shown;
+		out.empty();
+		if (tail.text) out.appendText(tail.text);
+		else out.createSpan({ cls: "cc-muted", text: tail.error ? "" : tail.attempted ? "(no output yet)" : "Reading output…" });
+		if (tail.error) out.createDiv({ cls: "cc-task-error", text: `Can't read the output: ${tail.error}` });
+		if (atEnd || force) out.scrollTop = out.scrollHeight;
+		const summary = this.els.screen.querySelector<HTMLElement>(".cc-test-summary");
+		if (summary) renderTestSummary(summary, testSummary(tail.text));
+	}
+
+	/** Forget readers for tasks the shown session no longer has. */
+	private dropTails(v: SessionView) {
+		for (const id of this.tails.keys()) {
+			if (!v.model.tasks.has(id)) {
+				this.tails.delete(id);
+				this.finalRead.delete(id);
+			}
+		}
 	}
 
 	private renderScreen(v: SessionView, now: number) {
 		const screen = this.els.screen;
 		let call: ToolCall | undefined;
 		const forAgent = this.focusAgent;
+		const picked = this.screenToolId ? v.model.tools.get(this.screenToolId) : undefined;
+		if (this.screenToolId && !picked) this.screenToolId = undefined; // dropped from memory
 		const pending = pendingTools(v.model).filter((c) => !isAgentTool(c.name) && (!forAgent || c.agentId === forAgent));
-		call = pending[0];
+		// A command on screen that just ended comes before other running ones: it still needs its
+		// final read and to show how it ended.
+		call = picked ?? pending[0] ?? this.justEndedTaskCall(v, forAgent) ?? this.runningTaskCall(v, forAgent, now);
 		if (!call) {
 			for (let i = v.model.events.length - 1; i >= 0; i--) {
 				const ev = v.model.events[i];
@@ -207,10 +399,19 @@ export class CallView extends ItemView {
 				}
 			}
 		}
-		const key = call ? `${v.model.id}:${call.id}:${call.end ?? "run"}:${forAgent ?? ""}` : `${v.model.id}:none:${forAgent ?? ""}`;
+		this.dropTails(v);
+		const task = call?.taskId ? v.model.tasks.get(call.taskId) : undefined;
+		this.shownTaskId = task?.id;
+		const tail = task ? this.tailFor(task) : undefined;
+		const taskRunning = !!task && this.taskLive(v, task, now);
+		if (task && tail) this.followTail(v, task, tail, taskRunning);
+		const key = call
+			? `${v.model.id}:${callKey(call)}:${forAgent ?? ""}:${picked ? "picked" : ""}` + (task ? `:task:${taskRunning}:${task.status ?? ""}` : "")
+			: `${v.model.id}:none:${forAgent ?? ""}`;
 		const runningLabel = screen.querySelector(".cc-screen-elapsed");
 		if (key === this.screenKey) {
-			if (runningLabel && call) runningLabel.textContent = duration(now - call.start);
+			if (runningLabel && call) runningLabel.textContent = duration(now - (task?.start ?? call.start));
+			if (tail) this.showTail(tail);
 			return;
 		}
 		this.screenKey = key;
@@ -223,9 +424,31 @@ export class CallView extends ItemView {
 		const who = v.model.agents.get(call.agentId);
 		bar.createSpan({ cls: "cc-screen-tool", text: call.name });
 		bar.createSpan({ cls: "cc-muted", text: who?.isMain ? this.plugin.settings.leadName || "Lead" : who?.name ?? "" });
-		if (call.end === undefined) bar.createSpan({ cls: "cc-screen-elapsed is-running", text: duration(now - call.start) });
+		if (task) {
+			bar.createSpan({ cls: "cc-screen-bg", text: "background" });
+			if (taskRunning) bar.createSpan({ cls: "cc-screen-elapsed is-running", text: duration(now - task.start) });
+			else if (task.end !== undefined)
+				bar.createSpan({ cls: "cc-muted", text: `${duration(task.end - task.start)} · ${task.status ?? "ended"}` });
+			else bar.createSpan({ cls: "cc-muted", text: "no longer running" });
+		} else if (call.end === undefined) bar.createSpan({ cls: "cc-screen-elapsed is-running", text: duration(now - call.start) });
 		else bar.createSpan({ cls: "cc-muted", text: `${duration(call.end - call.start)}${call.isError ? " · failed" : ""}` });
-		renderToolBody(screen.createDiv({ cls: "cc-screen-body" + (call.isError ? " is-error" : "") }), call, (p) => this.fileLink(p));
+		if (picked) {
+			const back = bar.createEl("button", { cls: "cc-screen-back", text: "Back to live" });
+			back.onclick = () => {
+				this.screenToolId = undefined;
+				this.screenKey = "";
+				this.render();
+			};
+		}
+		const ctx: ScreenContext = {
+			link: (p) => this.fileLink(p),
+			vaultImage: (p) => this.vaultImage(p),
+			background: task ? { running: taskRunning } : undefined,
+		};
+		renderToolBody(screen.createDiv({ cls: "cc-screen-body" + (call.isError ? " is-error" : "") }), call, ctx);
+		const outEl = screen.querySelector<HTMLElement>(".cc-task-output");
+		if (outEl && task) outEl.dataset.path = task.outputPath;
+		if (tail) this.showTail(tail, true);
 	}
 
 	private renderTicker(v: SessionView, force = false) {
@@ -273,13 +496,164 @@ export class CallView extends ItemView {
 		else ticker.scrollTop = ticker.scrollHeight;
 	}
 
-	/** Make an absolute path inside the vault into a clickable link. */
-	private fileLink(path: string): HTMLElement {
+	private plansDir(): string {
+		return join(this.plugin.store.claudeDir, "plans");
+	}
+
+	/**
+	 * Read the session's plan file in the background: the file the transcript names (if it is in
+	 * the plans folder), else one named after the session. Redraws the plan when it changed.
+	 */
+	private refreshPlan(v: SessionView) {
+		const id = v.model.id;
+		let st = this.plans.get(id);
+		if (!st) this.plans.set(id, (st = { lookup: newPlanLookup() }));
+		if (st.busy) return;
+		const state = st;
+		state.busy = true;
+		void (async () => {
+			let changed = false;
+			try {
+				changed = await refreshPlanFile(state.lookup, this.plansDir(), id, v.model.plan?.path, Date.now(), PLAN_SEARCH_MS);
+			} catch {
+				// The plans folder couldn't be listed; the transcript's text is shown meanwhile.
+			} finally {
+				state.busy = false;
+			}
+			const cur = this.current();
+			if (changed && cur?.model.id === id) this.renderPlan(cur);
+		})();
+	}
+
+	private clearPlan() {
+		this.els.plan.empty();
+		this.els.plan.hide();
+		this.planKey = "";
+		if (this.planComponent) this.removeChild(this.planComponent);
+		this.planComponent = undefined;
+	}
+
+	/** The plan section: a collapsible header with the plan's title, and the plan as Markdown. */
+	private renderPlan(v: SessionView) {
+		const file = this.plans.get(v.model.id)?.lookup.file;
+		const fromFile = file?.text !== undefined;
+		const text = fromFile ? file!.text! : v.model.plan?.text;
+		if (!text?.trim()) {
+			if (this.planKey !== "none") {
+				this.clearPlan();
+				this.planKey = "none";
+			}
+			return;
+		}
+		const plan = v.model.plan;
+		const updated = fromFile ? file!.mtimeMs : plan?.t ?? 0;
+		const key = planViewKey(v.model.id, this.planOpen, fromFile ? file : undefined, plan, text);
+		if (key === this.planKey) return;
+		this.planKey = key;
+		const el = this.els.plan;
+		// Rebuilding replaces the buttons: keep keyboard focus on the one that had it.
+		const active = document.activeElement;
+		const refocus = active instanceof HTMLElement && el.contains(active) ? (active.matches(".cc-plan-save") ? ".cc-plan-save" : ".cc-plan-toggle") : undefined;
+		el.empty();
+		el.show();
+		if (this.planComponent) this.removeChild(this.planComponent);
+		this.planComponent = undefined;
+		const title = planTitle(text, sessionTitle(v));
+		const head = el.createDiv({ cls: "cc-plan-head" });
+		const toggle = head.createEl("button", {
+			cls: "cc-plan-toggle",
+			attr: { "aria-expanded": String(this.planOpen), "aria-label": this.planOpen ? "Hide the plan" : "Show the plan" },
+		});
+		setIcon(toggle.createSpan({ cls: "cc-plan-chevron" }), this.planOpen ? "chevron-down" : "chevron-right");
+		toggle.createSpan({ cls: "cc-plan-label", text: "Plan" });
+		toggle.createSpan({ cls: "cc-plan-title", text: title });
+		toggle.onclick = () => {
+			this.planOpen = !this.planOpen;
+			this.planKey = "";
+			const cur = this.current();
+			if (cur) this.renderPlan(cur);
+		};
+		if (plan?.approved) head.createSpan({ cls: "cc-plan-approved", text: "approved" });
+		if (updated) {
+			const d = new Date(updated);
+			const sameDay = d.toDateString() === new Date().toDateString();
+			const when = sameDay ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString();
+			head.createSpan({ cls: "cc-muted cc-plan-time", text: `updated ${when}`, attr: { title: d.toLocaleString() } });
+		}
+		const save = head.createEl("button", { cls: "cc-plan-save", text: "Save as note" });
+		save.disabled = this.savingPlan;
+		// Everything saved is taken now, with the text: a poll during the save mustn't mix in a newer state.
+		const approved = plan?.approved;
+		save.onclick = () => void this.savePlan(v.model, text, title, updated, approved, fromFile ? file!.path : plan?.path);
+		if (refocus) el.querySelector<HTMLElement>(refocus)?.focus();
+		if (!this.planOpen) return;
+		const body = el.createDiv({ cls: "cc-plan-body markdown-rendered" });
+		this.planComponent = this.addChild(new Component());
+		void MarkdownRenderer.render(this.app, text, body, "", this.planComponent);
+	}
+
+	/** Write the plan to a new note in the plan folder and open it. */
+	private async savePlan(model: SessionModel, text: string, title: string, updated: number, approved: boolean | undefined, planFile?: string) {
+		// Two saves at once could both pick the same free name.
+		if (this.savingPlan) return;
+		this.savingPlan = true;
+		const sessionId = model.id;
+		const project = model.cwd;
+		const setDisabled = (on: boolean) => {
+			const btn = this.els.plan.querySelector<HTMLButtonElement>(".cc-plan-save");
+			if (btn) btn.disabled = on;
+		};
+		setDisabled(true);
+		try {
+			const setting = vaultFolder(this.plugin.settings.planFolder);
+			if (setting === undefined) {
+				new Notice("Couldn't save the plan: the plan folder setting must be a folder inside the vault.");
+				return;
+			}
+			const folder = setting && normalizePath(setting);
+			const adapter = this.app.vault.adapter;
+			if (folder && !(await adapter.exists(folder))) await this.app.vault.createFolder(folder);
+			// Ask the disk, not the vault index: it also sees hidden folders, and names that differ only in case.
+			const taken = occupiedPaths(await adapter.list(folder || "/"));
+			const path = uniqueNotePath(folder, safeFileName(title), (p) => taken.has(p.toLowerCase()));
+			const note = planNote(text, {
+				title,
+				sessionId,
+				updated: updated || Date.now(),
+				project,
+				approved,
+				planFile,
+			});
+			const file = await this.app.vault.create(path, note);
+			new Notice(`Plan saved to ${path}`);
+			await this.app.workspace.getLeaf("tab").openFile(file);
+		} catch (e) {
+			new Notice(`Couldn't save the plan: ${(e as Error).message}`);
+		} finally {
+			this.savingPlan = false;
+			setDisabled(false);
+		}
+	}
+
+	/** The vault-relative path of an absolute path inside the vault, or undefined. */
+	private vaultRelative(path: string): string | undefined {
 		const base = this.plugin.vaultPath.replace(/\\/g, "/").replace(/\/$/, "");
 		const norm = path.replace(/\\/g, "/");
+		return base && norm.toLowerCase().startsWith(base.toLowerCase() + "/") ? norm.slice(base.length + 1) : undefined;
+	}
+
+	/** A resource URL for an image file in the vault, so it is shown without keeping a copy. */
+	private vaultImage(path: string): string | undefined {
+		const rel = this.vaultRelative(path);
+		const file = rel ? this.app.vault.getAbstractFileByPath(rel) : null;
+		return file instanceof TFile ? this.app.vault.getResourcePath(file) : undefined;
+	}
+
+	/** Make an absolute path inside the vault into a clickable link. */
+	private fileLink(path: string): HTMLElement {
 		const el = createSpan({ cls: "cc-path", text: path });
-		if (base && norm.toLowerCase().startsWith(base.toLowerCase() + "/")) {
-			const rel = norm.slice(base.length + 1);
+		const rel = this.vaultRelative(path);
+		if (rel) {
 			el.addClass("cc-link");
 			el.onclick = (ev) => {
 				ev.stopPropagation();
@@ -288,75 +662,6 @@ export class CallView extends ItemView {
 		}
 		return el;
 	}
-}
-
-function str(v: unknown): string {
-	return typeof v === "string" ? v : v === undefined ? "" : JSON.stringify(v, null, 2);
-}
-
-function clipLines(s: string, n = SCREEN_MAX_LINES): string {
-	const lines = s.split("\n");
-	return lines.length > n ? lines.slice(0, n).join("\n") + `\n… ${lines.length - n} more lines` : s;
-}
-
-function diffBlock(parent: HTMLElement, oldText: string, newText: string) {
-	const pre = parent.createEl("pre", { cls: "cc-diff" });
-	for (const l of clipLines(oldText, SCREEN_MAX_LINES / 2).split("\n")) pre.createDiv({ cls: "cc-del", text: "- " + l });
-	for (const l of clipLines(newText, SCREEN_MAX_LINES / 2).split("\n")) pre.createDiv({ cls: "cc-add", text: "+ " + l });
-}
-
-export function renderToolBody(el: HTMLElement, call: ToolCall, link: (path: string) => HTMLElement) {
-	const i = call.input;
-	const path = str(i.file_path || i.notebook_path || i.path);
-	if (path) el.createDiv({ cls: "cc-screen-path" }).appendChild(link(path));
-	switch (call.name) {
-		case "Bash":
-		case "PowerShell": {
-			const term = el.createEl("pre", { cls: "cc-terminal" });
-			if (i.description) term.createDiv({ cls: "cc-muted", text: `# ${str(i.description)}` });
-			term.createDiv({ cls: "cc-cmd", text: (call.name === "PowerShell" ? "PS> " : "$ ") + str(i.command) });
-			if (call.result !== undefined) term.createDiv({ text: clipLines(call.result) });
-			else term.createDiv({ cls: "cc-cursor", text: "▌" });
-			return;
-		}
-		case "Edit":
-			diffBlock(el, str(i.old_string), str(i.new_string));
-			break;
-		case "MultiEdit":
-			for (const e of (Array.isArray(i.edits) ? i.edits : []) as Record<string, unknown>[]) diffBlock(el, str(e.old_string), str(e.new_string));
-			break;
-		case "Write": {
-			const pre = el.createEl("pre", { cls: "cc-diff" });
-			for (const l of clipLines(str(i.content)).split("\n")) pre.createDiv({ cls: "cc-add", text: "+ " + l });
-			break;
-		}
-		case "Read":
-			if (call.result) el.createEl("pre", { cls: "cc-code", text: clipLines(call.result, 60) });
-			return;
-		case "TodoWrite": {
-			const list = el.createEl("ul", { cls: "cc-todos" });
-			for (const t of (Array.isArray(i.todos) ? i.todos : []) as Record<string, unknown>[]) {
-				const status = str(t.status);
-				list.createEl("li", {
-					cls: `cc-todo-${status}`,
-					text: `${status === "completed" ? "☑" : status === "in_progress" ? "▶" : "☐"} ${str(t.content || t.subject)}`,
-				});
-			}
-			return;
-		}
-		case "Grep":
-		case "Glob":
-			el.createDiv({ cls: "cc-cmd", text: `${call.name} ${str(i.pattern)}` });
-			break;
-		default: {
-			const rest = { ...i };
-			delete rest.file_path;
-			delete rest.path;
-			if (Object.keys(rest).length) el.createEl("pre", { cls: "cc-code", text: clipLines(JSON.stringify(rest, null, 2), 80) });
-		}
-	}
-	if (call.result) el.createEl("pre", { cls: "cc-result", text: clipLines(call.result, 80) });
-	else if (call.end === undefined) el.createDiv({ cls: "cc-muted", text: "running…" });
 }
 
 /** Original avatar: a rounded "screen-face" with eyes and a mouth that moves when the agent talks. */
