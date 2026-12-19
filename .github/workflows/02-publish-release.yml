@@ -12,22 +12,85 @@ on:
     types: [closed]
     branches:
       - main
-  workflow_dispatch: {}
+  # Manual rescue: rebuild an existing release tag and attach its plugin files again.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to rebuild and attach the plugin files to (e.g. 0.2.0)"
+        required: true
+        type: string
 
 jobs:
   # --------------------------------------------------------------------------------------------------------------------
+  # Job: build
+  # Trigger: The Release PR is merged into 'main', or a manual run names a tag.
+  # Purpose: Tests and builds the plugin BEFORE anything is published, so a failing test or
+  #          build never leaves a release behind. Checks that manifest.json carries the version
+  #          being released (Obsidian requires the tag to equal it) and keeps the three files
+  #          Obsidian installs as an artifact for the upload job.
+  # --------------------------------------------------------------------------------------------------------------------
+  build:
+    if: >-
+      (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--') && github.event.pull_request.merged == true)
+      || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.event.pull_request.merge_commit_sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Test and build
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Check the manifest version
+        id: version
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          VERSION=$(node -p "require('./manifest.json').version")
+          RELEASE=$(node -p "require('./.release-please-manifest.json')['.']")
+          if [ "$VERSION" != "$RELEASE" ]; then
+            echo "manifest.json version ($VERSION) does not match the release version ($RELEASE)."
+            exit 1
+          fi
+          if [ -n "$TAG" ] && [ "$VERSION" != "$TAG" ]; then
+            echo "manifest.json version ($VERSION) does not match the tag ($TAG)."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin-files
+          path: |
+            main.js
+            manifest.json
+            styles.css
+          if-no-files-found: error
+
+  # --------------------------------------------------------------------------------------------------------------------
   # Job: publish-release
-  # Trigger: A Pull Request is closed on 'main'.
-  # Purpose: Finalizes the release process. When the Release PR (created
-  #          in the build step) is merged into 'main', this job runs
-  #          to create the official GitHub Release and Git Tag on the
-  #          production branch.
+  # Trigger: The Release PR is merged into 'main' and the build passed.
+  # Purpose: Creates the official GitHub Release and Git Tag on the production branch.
   # --------------------------------------------------------------------------------------------------------------------
   publish-release:
-    # Run only if the PR source branch starts with 'release-please--'.
-    # This ensures the workflow only acts on PRs managed by the release-please bot.
-    if: startsWith(github.head_ref, 'release-please--') && github.event.pull_request.merged == true
+    needs: build
+    # Run only for PRs managed by the release-please bot.
+    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--') && github.event.pull_request.merged == true
     runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.publish-release.outputs.release_created }}
+      tag_name: ${{ steps.publish-release.outputs.tag_name }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,44 +115,34 @@ jobs:
           # Release PRs come only from the build workflow on 'preview'.
           skip-github-pull-request: true
 
-      # ----------------------------------------------------------------------------------------------------------------
-      # Steps: Build and attach the plugin files
-      # Purpose: Obsidian installs a plugin from the release's main.js, manifest.json and styles.css,
-      #          and the release tag must equal the version in manifest.json. main.js is not in the
-      #          repo, so it is built from the release tag and uploaded to the release.
-      # ----------------------------------------------------------------------------------------------------------------
-      - uses: actions/checkout@v4
-        if: ${{ steps.publish-release.outputs.release_created }}
+  # --------------------------------------------------------------------------------------------------------------------
+  # Job: upload-assets
+  # Trigger: A release was just created, or a manual run names a tag.
+  # Purpose: Attaches main.js, manifest.json and styles.css, the files Obsidian installs, to the
+  #          release. It is a separate job so that, if the upload fails, "Re-run failed jobs"
+  #          repeats only this job with the same release outputs. For anything else, run this
+  #          workflow by hand with the tag.
+  # --------------------------------------------------------------------------------------------------------------------
+  upload-assets:
+    needs: [build, publish-release]
+    if: >-
+      always() && needs.build.result == 'success'
+      && (needs.publish-release.outputs.release_created == 'true'
+          || (github.event_name == 'workflow_dispatch' && inputs.tag != ''))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          ref: ${{ steps.publish-release.outputs.tag_name }}
-
-      - uses: actions/setup-node@v4
-        if: ${{ steps.publish-release.outputs.release_created }}
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Test and build
-        if: ${{ steps.publish-release.outputs.release_created }}
-        run: |
-          npm ci
-          npm test
-          npm run build
-
-      - name: Check the manifest version matches the tag
-        if: ${{ steps.publish-release.outputs.release_created }}
-        env:
-          TAG: ${{ steps.publish-release.outputs.tag_name }}
-        run: |
-          VERSION=$(node -p "require('./manifest.json').version")
-          if [ "$VERSION" != "$TAG" ]; then
-            echo "manifest.json version ($VERSION) does not match the tag ($TAG)."
-            exit 1
-          fi
+          name: plugin-files
 
       - name: Upload plugin files to the release
-        if: ${{ steps.publish-release.outputs.release_created }}
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-          TAG: ${{ steps.publish-release.outputs.tag_name }}
-        run: gh release upload "$TAG" main.js manifest.json styles.css --clobber
+          TAG: ${{ needs.publish-release.outputs.tag_name || inputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if [ "$TAG" != "$VERSION" ]; then
+            echo "The release tag ($TAG) does not match the built manifest version ($VERSION)."
+            exit 1
+          fi
+          gh release upload "$TAG" main.js manifest.json styles.css --clobber -R "$GITHUB_REPOSITORY"

@@ -98,7 +98,8 @@ Branches flow `develop` → `preview` → `main`. Work branches start from `deve
 
 - Every push to `preview` runs release-please. It keeps one release PR open into `main`, which bumps the version in `package.json`, `package-lock.json` and `manifest.json` and updates `CHANGELOG.md`. Before version 1.0, `feat` bumps the minor version and `fix` the patch. A `Release-As: x.y.z` commit footer sets the version by hand.
 - Merge commits repeat their PR's title, which release-please would list as a second entry. The build workflow removes changelog lines that point at merge commits (`scripts/dedupe-changelog.mjs`), from both `CHANGELOG.md` and the release PR's body.
-- Merging the release PR into `main` tags the release (`0.2.0`, with no `v`, as Obsidian expects). The workflow then tests and builds the plugin, checks that `manifest.json` matches the tag, and attaches `main.js`, `manifest.json` and `styles.css` to the GitHub release. Those three files are what Obsidian installs.
+- Merging the release PR into `main` first tests and builds the plugin and checks that `manifest.json` carries the release version, so a failure leaves no release behind. Then it tags the release (`0.2.0`, with no `v`, as Obsidian expects) and attaches `main.js`, `manifest.json` and `styles.css` to the GitHub release. Those three files are what Obsidian installs.
+- If the upload fails, use "Re-run failed jobs" on that run. To rebuild and re-attach the files to an existing release, run the publish-release workflow by hand with its tag.
 - After a release, a PR syncs `main` back into `develop`, and `preview` is moved forward to `main`.
 - `versions.json` maps a plugin version to the oldest Obsidian version it supports. Obsidian reads it only for apps older than `minAppVersion`, so add an entry only when `minAppVersion` changes.
 
