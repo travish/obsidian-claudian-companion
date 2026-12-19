@@ -114,10 +114,13 @@ export default class ClaudianCompanionPlugin extends Plugin {
 		await this.openView(BOARD_VIEW, "right");
 	}
 
-	/** Open the call view; with a session id, pin it to that session. */
+	/**
+	 * Open the call view. With a session id, pin it to that session; an empty id unpins it, so
+	 * the view follows the newest session. Without an id, leave the current pin alone.
+	 */
 	async openCall(sessionId?: string) {
 		const leaf = await this.openView(CALL_VIEW, "tab");
 		const view = leaf?.view;
-		if (view instanceof CallView && sessionId) view.showSession(sessionId);
+		if (view instanceof CallView && sessionId !== undefined) view.showSession(sessionId || undefined);
 	}
 }
