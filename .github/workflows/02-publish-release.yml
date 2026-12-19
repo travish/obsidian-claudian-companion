@@ -41,7 +41,7 @@ jobs:
       # Purpose:
       #   1. Analyzes the current state of the 'main' branch.
       #   2. Detects that the version bump and changelog update have been merged.
-      #   3. Creates the actual GitHub Release and Git Tag (e.g., v1.0.0).
+      #   3. Creates the actual GitHub Release and Git Tag (e.g., 1.0.0, with no 'v').
       # Note: Unlike the build workflow, 'skip-github-release' is NOT set,
       #       enabling the creation of the release artifacts.
       # ----------------------------------------------------------------------------------------------------------------
@@ -49,3 +49,47 @@ jobs:
         id: publish-release
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          # Release PRs come only from the build workflow on 'preview'.
+          skip-github-pull-request: true
+
+      # ----------------------------------------------------------------------------------------------------------------
+      # Steps: Build and attach the plugin files
+      # Purpose: Obsidian installs a plugin from the release's main.js, manifest.json and styles.css,
+      #          and the release tag must equal the version in manifest.json. main.js is not in the
+      #          repo, so it is built from the release tag and uploaded to the release.
+      # ----------------------------------------------------------------------------------------------------------------
+      - uses: actions/checkout@v4
+        if: ${{ steps.publish-release.outputs.release_created }}
+        with:
+          ref: ${{ steps.publish-release.outputs.tag_name }}
+
+      - uses: actions/setup-node@v4
+        if: ${{ steps.publish-release.outputs.release_created }}
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Test and build
+        if: ${{ steps.publish-release.outputs.release_created }}
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Check the manifest version matches the tag
+        if: ${{ steps.publish-release.outputs.release_created }}
+        env:
+          TAG: ${{ steps.publish-release.outputs.tag_name }}
+        run: |
+          VERSION=$(node -p "require('./manifest.json').version")
+          if [ "$VERSION" != "$TAG" ]; then
+            echo "manifest.json version ($VERSION) does not match the tag ($TAG)."
+            exit 1
+          fi
+
+      - name: Upload plugin files to the release
+        if: ${{ steps.publish-release.outputs.release_created }}
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          TAG: ${{ steps.publish-release.outputs.tag_name }}
+        run: gh release upload "$TAG" main.js manifest.json styles.css --clobber
