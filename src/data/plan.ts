@@ -107,9 +107,11 @@ export function planTitle(text: string, fallback: string): string {
  */
 export function vaultFolder(raw: string): string | undefined {
 	const value = raw.trim().replace(/\\/g, "/");
-	if (/^[A-Za-z]:/.test(value) || value.startsWith("//")) return undefined;
+	if (value.startsWith("//")) return undefined;
 	const parts = value.split("/").map((p) => p.trim()).filter((p) => p !== "" && p !== ".");
 	if (parts.some((p) => p === "..")) return undefined;
+	// Checked after cleaning, so "./C:/x" and "/C:/x" can't slip a drive letter through.
+	if (parts.length > 0 && /^[A-Za-z]:/.test(parts[0])) return undefined;
 	return parts.join("/");
 }
 

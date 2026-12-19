@@ -32,3 +32,17 @@ describe("vaultFolder", () => {
 		expect(vaultFolder("...plans")).toBe("...plans");
 	});
 });
+
+// Review follow-up on #45: a drive letter must be caught after "./" and "/" are removed.
+describe("vaultFolder drive letters", () => {
+	it("refuses a drive letter behind a leading ./ or /", () => {
+		expect(vaultFolder("./C:/Users/someone")).toBeUndefined();
+		expect(vaultFolder("/C:/Users/someone")).toBeUndefined();
+		expect(vaultFolder(".\\C:\\Users\\someone")).toBeUndefined();
+		expect(vaultFolder("/ C:/x")).toBeUndefined();
+	});
+
+	it("still allows a colon-free folder that starts with a letter", () => {
+		expect(vaultFolder("/C/Users")).toBe("C/Users");
+	});
+});
