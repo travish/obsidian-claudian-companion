@@ -1,0 +1,343 @@
+import { isAbsolute, join } from "path";
+import { vaultRelative } from "../data/paths";
+import type { ReplayEntry } from "../data/replay";
+import { resultText, userPromptText } from "../data/transcript";
+import { MAIN_AGENT, SessionModel } from "../data/types";
+import { duration, tokens } from "../ui/format";
+
+type Rec = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+/** The recap's part of a note: re-saving replaces what is between these, and keeps the rest. */
+export const RECAP_START = "<!-- claudian-companion:recap -->";
+export const RECAP_END = "<!-- /claudian-companion:recap -->";
+
+/** Tools that read or change a file, and the input naming it. */
+const READ_TOOLS = new Set(["Read"]);
+const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
+const PROMPT_CHARS = 2000;
+const ERROR_CHARS = 200;
+const MAX_ERRORS = 50;
+
+export interface RecapFile {
+	/** Absolute path, as the transcript names it (relative ones resolved against the session's folder). */
+	path: string;
+	reads: number;
+	/** Successful writes and edits. */
+	edits: number;
+}
+
+export interface RecapData {
+	title: string;
+	sessionId: string;
+	project?: string;
+	/** Clock time of the first and last record. */
+	start: number;
+	end: number;
+	/** Models that answered, without the `claude-` prefix, in the order they first did. */
+	models: string[];
+	outputTokens: number;
+	costUSD?: number;
+	/** What the person typed (main agent only, harness text left out). */
+	prompts: { t: number; text: string }[];
+	/** Files read or edited, in the order first touched. */
+	files: RecapFile[];
+	/** Calls and failures per tool, by tool name. */
+	tools: Map<string, { calls: number; failed: number }>;
+	errors: { t: number; tool: string; text: string }[];
+	/** The lead's last TodoWrite list. */
+	todos?: { content: string; status: string }[];
+	plan?: string;
+	/** Sub-agents, in the order they started. */
+	agents: { name: string; type?: string; model?: string; outputTokens: number; failed: number; finished: boolean }[];
+}
+
+/**
+ * Gather a recap from a session's whole timeline (every record, so nothing the live model has let go
+ * of is missed) and the model rebuilt from it (tokens, agents, plan).
+ */
+export function collectRecap(entries: readonly ReplayEntry[], model: SessionModel, title: string): RecapData {
+	const calls = new Map<string, { name: string; input: Rec; agentId: string }>();
+	const files = new Map<string, RecapFile>();
+	const tools = new Map<string, { calls: number; failed: number }>();
+	const prompts: RecapData["prompts"] = [];
+	const errors: RecapData["errors"] = [];
+	const models: string[] = [];
+	let todos: RecapData["todos"];
+	const done = new Set<string>();
+
+	const fileOf = (input: Rec): RecapFile | undefined => {
+		const raw = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : undefined;
+		if (!raw?.trim()) return undefined;
+		const path = isAbsolute(raw) || !model.cwd ? raw : join(model.cwd, raw);
+		const key = path.replace(/\\/g, "/").toLowerCase();
+		let f = files.get(key);
+		if (!f) files.set(key, (f = { path, reads: 0, edits: 0 }));
+		return f;
+	};
+
+	for (const e of entries) {
+		const rec = e.rec;
+		const content = rec?.message?.content;
+		if (rec?.type === "assistant") {
+			const m = rec.message?.model;
+			if (typeof m === "string" && m && !m.startsWith("<")) {
+				const short = m.replace(/^claude-/, "");
+				if (!models.includes(short)) models.push(short);
+			}
+			if (!Array.isArray(content)) continue;
+			for (const b of content as Rec[]) {
+				if (b?.type !== "tool_use" || typeof b.id !== "string" || calls.has(b.id)) continue;
+				const name = String(b.name ?? "tool");
+				const input: Rec = b.input && typeof b.input === "object" ? b.input : {};
+				calls.set(b.id, { name, input, agentId: e.agentId });
+				const tally = tools.get(name) ?? { calls: 0, failed: 0 };
+				tally.calls++;
+				tools.set(name, tally);
+				if (READ_TOOLS.has(name)) {
+					const f = fileOf(input);
+					if (f) f.reads++;
+				}
+				if (name === "TodoWrite" && e.agentId === MAIN_AGENT && Array.isArray(input.todos)) {
+					todos = (input.todos as Rec[])
+						.filter((t) => typeof t?.content === "string" && t.content.trim())
+						.map((t) => ({ content: String(t.content), status: String(t.status ?? "pending") }));
+				}
+			}
+		} else if (rec?.type === "user") {
+			if (e.agentId === MAIN_AGENT) {
+				const text = userPromptText(rec);
+				if (text?.trim()) prompts.push({ t: e.t, text: text.trim() });
+			}
+			if (!Array.isArray(content)) continue;
+			for (const b of content as Rec[]) {
+				if (b?.type !== "tool_result" || typeof b.tool_use_id !== "string" || done.has(b.tool_use_id)) continue;
+				const call = calls.get(b.tool_use_id);
+				if (!call) continue;
+				done.add(b.tool_use_id);
+				if (b.is_error) {
+					tools.get(call.name)!.failed++;
+					const first = errorLine(resultText(b.content));
+					errors.push({ t: e.t, tool: call.name, text: first.length > ERROR_CHARS ? first.slice(0, ERROR_CHARS) + "…" : first });
+				} else if (EDIT_TOOLS.has(call.name)) {
+					const f = fileOf(call.input);
+					if (f) f.edits++;
+				}
+			}
+		}
+	}
+
+	const subs = [...model.agents.values()].filter((a) => !a.isMain).sort((a, b) => a.firstActivity - b.firstActivity);
+	let outputTokens = 0;
+	for (const a of model.agents.values()) outputTokens += a.outputTokens;
+	return {
+		title,
+		sessionId: model.id,
+		project: model.cwd,
+		start: entries.length ? entries[0].t : model.lastActivity,
+		end: entries.length ? entries[entries.length - 1].t : model.lastActivity,
+		models,
+		outputTokens,
+		costUSD: model.costUSD,
+		prompts,
+		files: [...files.values()],
+		tools,
+		errors,
+		todos,
+		plan: model.plan?.text?.trim() || undefined,
+		agents: subs.map((a) => ({
+			name: a.name,
+			type: a.type,
+			model: a.model?.replace(/^claude-/, ""),
+			outputTokens: a.outputTokens,
+			failed: a.failedTools,
+			finished: a.finished,
+		})),
+	};
+}
+
+/** An error's first line; for a shell's bare "Exit code N", the first line of output after it too. */
+function errorLine(text: string): string {
+	const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+	const first = lines[0] ?? "";
+	return /^Exit code \d+$/.test(first) && lines[1] ? `${first}: ${lines[1]}` : first;
+}
+
+/** How the recap names files: a wikilink for a file in the vault, else the path. */
+export interface RecapLinker {
+	/** Markdown for the note's body. */
+	body(path: string): string;
+	/** A value for the `files` property. */
+	property(path: string): string;
+}
+
+/** Characters a wikilink target can't hold. */
+const LINK_UNSAFE = /[[\]|#^]/;
+
+export function vaultLinker(vaultBase: string): RecapLinker {
+	const target = (path: string) => {
+		const rel = vaultRelative(path, vaultBase);
+		if (!rel || LINK_UNSAFE.test(rel)) return undefined;
+		// Notes are linked without their extension, other files with it.
+		return { link: rel.replace(/\.md$/i, ""), name: rel.replace(/^.*\//, "").replace(/\.md$/i, "") };
+	};
+	return {
+		body: (path) => {
+			const t = target(path);
+			return t ? `[[${t.link}|${t.name}]]` : code(path);
+		},
+		property: (path) => {
+			const t = target(path);
+			return t ? `[[${t.link}]]` : path;
+		},
+	};
+}
+
+/** Inline code that survives backticks in the text. */
+function code(text: string): string {
+	const ticks = text.match(/`+/g)?.reduce((n, s) => Math.max(n, s.length), 0) ?? 0;
+	const fence = "`".repeat(ticks + 1);
+	return ticks ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
+}
+
+/** Local date and time, as Obsidian's date-time properties take it: `2026-12-19T10:02:03`. */
+export function localDateTime(t: number): string {
+	const d = new Date(t);
+	const p = (n: number) => String(n).padStart(2, "0");
+	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function when(t: number): string {
+	return localDateTime(t).replace("T", " ").slice(0, 16);
+}
+
+/** Frontmatter properties, Bases-friendly: dates as local date-times, numbers as numbers, lists as lists. */
+export function recapProperties(d: RecapData, links: RecapLinker): Record<string, unknown> {
+	const props: Record<string, unknown> = {
+		type: "claude-recap",
+		title: d.title,
+		session_id: d.sessionId,
+	};
+	if (d.project) props.project = d.project;
+	props.started = localDateTime(d.start);
+	props.ended = localDateTime(d.end);
+	props.duration_minutes = Math.round((d.end - d.start) / 60_000);
+	if (d.costUSD !== undefined) props.cost = Math.round(d.costUSD * 100) / 100;
+	props.output_tokens = d.outputTokens;
+	props.models = d.models;
+	props.agents = d.agents.map((a) => a.name);
+	props.prompts = d.prompts.length;
+	props.errors = d.errors.length;
+	props.files = d.files.map((f) => links.property(f.path));
+	return props;
+}
+
+/** Keep text from closing the recap block early (a prompt quoting this plugin's own markers). */
+function guard(text: string): string {
+	return text.replace(/<!--\s*\/?claudian-companion:recap\s*-->/g, (m) => m.replace("<!--", "<!\u200b--"));
+}
+
+function quote(text: string): string {
+	return text
+		.split("\n")
+		.map((l) => (l ? `> ${l}` : ">"))
+		.join("\n");
+}
+
+/** One table cell: no pipes or line breaks. */
+function cell(text: string): string {
+	return text.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+}
+
+/** The recap's Markdown, between RECAP_START and RECAP_END. */
+export function recapMarkdown(d: RecapData, links: RecapLinker): string {
+	// Times of day, with the date when the session ran over more than one day.
+	const oneDay = when(d.start).slice(0, 10) === when(d.end).slice(0, 10);
+	const time = (t: number) => (oneDay ? when(t).slice(11) : when(t));
+	const out: string[] = [RECAP_START, `# ${d.title}`, ""];
+	out.push("| | |", "|---|---|");
+	out.push(`| Started | ${when(d.start)} |`, `| Ended | ${when(d.end)} |`, `| Duration | ${duration(d.end - d.start)} |`);
+	if (d.project) out.push(`| Project | ${cell(code(d.project))} |`);
+	if (d.models.length) out.push(`| Models | ${cell(d.models.join(", "))} |`);
+	out.push(`| Agents | Lead${d.agents.length ? ` and ${d.agents.length} sub-agent${d.agents.length > 1 ? "s" : ""}` : ""} |`);
+	out.push(`| Output tokens | ${tokens(d.outputTokens)} |`);
+	if (d.costUSD !== undefined) out.push(`| Cost | $${d.costUSD.toFixed(2)} |`);
+
+	if (d.prompts.length) {
+		out.push("", "## Prompts");
+		d.prompts.forEach((p, i) => {
+			const text = p.text.length > PROMPT_CHARS ? p.text.slice(0, PROMPT_CHARS) + "…" : p.text;
+			out.push("", `**${i + 1}.** ${time(p.t)}`, quote(text));
+		});
+	}
+
+	const edited = d.files.filter((f) => f.edits > 0);
+	const read = d.files.filter((f) => f.edits === 0 && f.reads > 0);
+	if (edited.length || read.length) {
+		out.push("", "## Files");
+		if (edited.length) {
+			out.push("", "### Changed");
+			for (const f of edited) out.push(`- ${links.body(f.path)} · ${f.edits} change${f.edits > 1 ? "s" : ""}`);
+		}
+		if (read.length) {
+			out.push("", "### Read");
+			for (const f of read) out.push(`- ${links.body(f.path)}`);
+		}
+	}
+
+	if (d.tools.size) {
+		out.push("", "## Tools", "", "| Tool | Calls | Failed |", "|---|---:|---:|");
+		const rows = [...d.tools.entries()].sort((a, b) => b[1].calls - a[1].calls || a[0].localeCompare(b[0]));
+		for (const [name, t] of rows) out.push(`| ${cell(name)} | ${t.calls} | ${t.failed || ""} |`);
+	}
+
+	if (d.errors.length) {
+		out.push("", "## Errors", "");
+		for (const e of d.errors.slice(0, MAX_ERRORS)) out.push(`- ${time(e.t)} · ${e.tool}${e.text ? `: ${code(e.text)}` : ""}`);
+		if (d.errors.length > MAX_ERRORS) out.push(`- …and ${d.errors.length - MAX_ERRORS} more`);
+	}
+
+	if (d.todos?.length) {
+		out.push("", "## To-dos", "");
+		for (const t of d.todos) {
+			const box = t.status === "completed" ? "x" : " ";
+			out.push(`- [${box}] ${t.content.replace(/\s*\n\s*/g, " ")}${t.status === "in_progress" ? " *(in progress)*" : ""}`);
+		}
+	}
+
+	if (d.agents.length) {
+		out.push("", "## Sub-agents", "");
+		for (const a of d.agents) {
+			const bits = [a.type, a.model, `${tokens(a.outputTokens)} tokens`, a.failed ? `${a.failed} failed call${a.failed > 1 ? "s" : ""}` : "", a.finished ? "" : "unfinished"];
+			out.push(`- **${a.name.replace(/\s*\n\s*/g, " ")}** · ${bits.filter(Boolean).join(" · ")}`);
+		}
+	}
+
+	if (d.plan) out.push("", "## Plan", "", "> [!abstract]- Plan", quote(d.plan));
+	return `${RECAP_START}\n${guard(out.slice(1).join("\n"))}\n\n${RECAP_END}`;
+}
+
+/** `content` with its recap block replaced by `block`; with no block yet, the recap is added at the end. */
+export function mergeRecap(content: string, block: string): string {
+	const start = content.indexOf(RECAP_START);
+	const end = start >= 0 ? content.indexOf(RECAP_END, start) : -1;
+	if (start >= 0 && end >= 0) return content.slice(0, start) + block + content.slice(end + RECAP_END.length);
+	return content.replace(/\s*$/, "") + (content.trim() ? "\n\n" : "") + block + "\n";
+}
+
+/**
+ * A new note from a template: `{{recap}}` is replaced by the recap (added at the end when missing),
+ * and other `{{name}}` or `{{name:format}}` placeholders by `value(name, format)`, as core Templates
+ * does for `{{title}}`, `{{date}}` and `{{time}}`. A placeholder `value` doesn't know is left as it is.
+ */
+export function fillTemplate(template: string, value: (name: string, format?: string) => string | undefined, block: string): string {
+	let hasRecap = false;
+	const filled = template.replace(/{{\s*([a-z_]+)\s*(?::([^}]*))?}}/gi, (m, key: string, format?: string) => {
+		const k = key.toLowerCase();
+		if (k === "recap") {
+			hasRecap = true;
+			return block;
+		}
+		return value(k, format?.trim() || undefined) ?? m;
+	});
+	return hasRecap ? filled : mergeRecap(filled, block);
+}

@@ -8,6 +8,7 @@ import { newSession } from "./data/transcript";
 import { BoardView } from "./views/BoardView";
 import { CallView } from "./views/CallView";
 import { BOARD_VIEW, CALL_VIEW } from "./views/shared";
+import { RecapSessionModal, saveRecap } from "./recap/saveRecap";
 
 export default class ClaudianCompanionPlugin extends Plugin {
 	settings!: CompanionSettings;
@@ -29,6 +30,7 @@ export default class ClaudianCompanionPlugin extends Plugin {
 		this.addCommand({ id: "open-board", name: "Open sessions board", callback: () => void this.openBoard() });
 		this.addCommand({ id: "open-call", name: "Open live call", callback: () => void this.openCall() });
 		this.addCommand({ id: "replay-session", name: "Replay the session in the live call", callback: () => void this.replayShown() });
+		this.addCommand({ id: "save-recap", name: "Save session recap as note", callback: () => this.pickRecap() });
 		this.addCommand({ id: "refresh", name: "Refresh sessions now", callback: () => void this.store.poll() });
 		this.addCommand({ id: "test-notification", name: "Send a test notification", callback: () => this.sendTestNotification() });
 
@@ -129,6 +131,21 @@ export default class ClaudianCompanionPlugin extends Plugin {
 		const id = view.shownSessionId();
 		if (id) await view.startReplay(id);
 		else new Notice("There's no session to replay.");
+	}
+
+	/** Write a session's recap to a vault note (#9). */
+	async saveRecap(sessionId: string) {
+		await saveRecap(this, sessionId);
+	}
+
+	/** Choose a session to recap, the one the call view shows first. */
+	private pickRecap() {
+		if (!this.store.sessions().length) {
+			new Notice("There's no session to recap.");
+			return;
+		}
+		const view = this.app.workspace.getLeavesOfType(CALL_VIEW).map((l) => l.view).find((v) => v instanceof CallView) as CallView | undefined;
+		new RecapSessionModal(this, view?.shownSessionId()).open();
 	}
 
 	/**

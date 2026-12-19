@@ -261,7 +261,7 @@ export function setTitle(model: SessionModel, title: string, source: TitleSource
 	model.titleSource = source;
 }
 
-function resultText(content: unknown): string {
+export function resultText(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (Array.isArray(content)) {
 		return content

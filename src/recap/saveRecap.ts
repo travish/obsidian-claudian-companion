@@ -1,0 +1,165 @@
+import { App, FuzzySuggestModal, Notice, TFile, moment, normalizePath } from "obsidian";
+import type ClaudianCompanionPlugin from "../main";
+import { occupiedPaths, safeFileName, uniqueNotePath, vaultFolder } from "../data/plan";
+import { ReplayPlayer, ReplayTooLarge, buildTimeline, loadReplaySource } from "../data/replay";
+import { SessionView, STATE_LABEL } from "../data/types";
+import { sessionTitle } from "../ui/format";
+import { collectRecap, fillTemplate, mergeRecap, recapMarkdown, recapProperties, vaultLinker } from "./buildRecap";
+
+/** Sessions whose recap is being written: a second save waits for the first, so it finds its note. */
+const saving = new Set<string>();
+
+/**
+ * Write a session's recap to a note and open it. A note that already has the session's
+ * `session_id` is updated in place: its recap part and properties change, the rest is kept.
+ */
+export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: string): Promise<void> {
+	const v = plugin.store.get(sessionId);
+	if (!v) {
+		new Notice("That session isn't on the board any more.");
+		return;
+	}
+	if (saving.has(sessionId)) return;
+	saving.add(sessionId);
+	const app = plugin.app;
+	try {
+		const m = v.model;
+		const timeline = buildTimeline(await loadReplaySource(m.file, m.projectDir, m.id));
+		if (!timeline.entries.length) {
+			new Notice("There's nothing to recap in this session yet.");
+			return;
+		}
+		const s = plugin.settings;
+		const model = new ReplayPlayer(timeline, {
+			id: m.id,
+			file: m.file,
+			projectDir: m.projectDir,
+			limits: { messageChars: s.storedMessageChars, resultChars: s.storedResultChars },
+			leadName: s.leadName,
+		}).seek(timeline.duration);
+		const title = sessionTitle(v);
+		const data = collectRecap(timeline.entries, model, title);
+		const links = vaultLinker(plugin.vaultPath);
+		const block = recapMarkdown(data, links);
+		const props = recapProperties(data, links);
+
+		const existing = findRecapNote(app, sessionId, vaultFolder(s.recapFolder));
+		let file: TFile;
+		if (existing) {
+			await app.vault.process(existing, (text) => mergeRecap(text, block));
+			file = existing;
+		} else {
+			const created = await createRecapNote(plugin, title, sessionId, block);
+			if (!created) return;
+			file = created;
+		}
+		await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => Object.assign(fm, props));
+		if (!existing) await runTemplater(app, file);
+		new Notice(existing ? `Recap updated: ${file.path}` : `Recap saved to ${file.path}`);
+		await app.workspace.getLeaf("tab").openFile(file);
+	} catch (e) {
+		new Notice(
+			e instanceof ReplayTooLarge ? `Couldn't write the recap: ${e.message}.` : `Couldn't write the recap: ${(e as Error).message}`,
+		);
+	} finally {
+		saving.delete(sessionId);
+	}
+}
+
+/** The note holding the session's recap, wherever it was moved: preferably one in the recap folder. */
+function findRecapNote(app: App, sessionId: string, folder: string | undefined): TFile | undefined {
+	const found = app.vault.getMarkdownFiles().filter((f) => app.metadataCache.getFileCache(f)?.frontmatter?.session_id === sessionId);
+	// The vault's top folder is "/" to Obsidian, "" in the setting.
+	const dir = folder === undefined ? undefined : folder ? normalizePath(folder) : "/";
+	const inFolder = dir !== undefined ? found.find((f) => f.parent?.path === dir) : undefined;
+	return inFolder ?? found[0];
+}
+
+/** A new note in the recap folder, from the recap template when one is set. */
+async function createRecapNote(plugin: ClaudianCompanionPlugin, title: string, sessionId: string, block: string): Promise<TFile | undefined> {
+	const app = plugin.app;
+	const s = plugin.settings;
+	const setting = vaultFolder(s.recapFolder);
+	if (setting === undefined) {
+		new Notice("Couldn't write the recap: the recap folder setting must be a folder inside the vault.");
+		return undefined;
+	}
+	const folder = setting && normalizePath(setting);
+	const adapter = app.vault.adapter;
+	if (folder && !(await adapter.exists(folder))) await app.vault.createFolder(folder);
+	// Ask the disk, not the vault index: it also sees hidden folders, and names that differ only in case.
+	const taken = occupiedPaths(await adapter.list(folder || "/"));
+	const path = uniqueNotePath(folder, safeFileName(title, 80, "Recap"), (p) => taken.has(p.toLowerCase()));
+
+	let content = block + "\n";
+	const template = s.recapTemplate.trim() ? templateFile(app, s.recapTemplate.trim()) : undefined;
+	if (s.recapTemplate.trim() && !template) new Notice(`Recap template "${s.recapTemplate.trim()}" not found: writing the recap without it.`);
+	if (template) {
+		const formats = coreTemplateFormats(app);
+		const name = path.replace(/^.*\//, "").replace(/\.md$/, "");
+		content = fillTemplate(
+			await app.vault.read(template),
+			(key, format) => {
+				if (key === "title") return name;
+				if (key === "session_id") return sessionId;
+				if (key === "date") return moment().format(format ?? formats.date);
+				if (key === "time") return moment().format(format ?? formats.time);
+				return undefined;
+			},
+			block,
+		);
+	}
+	return app.vault.create(path, content);
+}
+
+/** The template note: a vault path, with or without `.md`, or a link text Obsidian can resolve. */
+function templateFile(app: App, setting: string): TFile | undefined {
+	const path = normalizePath(setting);
+	const direct = app.vault.getAbstractFileByPath(path) ?? app.vault.getAbstractFileByPath(`${path}.md`);
+	if (direct instanceof TFile) return direct;
+	return app.metadataCache.getFirstLinkpathDest(setting.replace(/\.md$/i, ""), "") ?? undefined;
+}
+
+/** The date and time formats set for core Templates, or its defaults. */
+function coreTemplateFormats(app: App): { date: string; time: string } {
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	const options = (app as any).internalPlugins?.getPluginById?.("templates")?.instance?.options;
+	return { date: options?.dateFormat || "YYYY-MM-DD", time: options?.timeFormat || "HH:mm" };
+}
+
+/** Run Templater's commands in a new note, when Templater is installed and enabled. */
+async function runTemplater(app: App, file: TFile): Promise<void> {
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	const templater = (app as any).plugins?.plugins?.["templater-obsidian"]?.templater;
+	if (typeof templater?.overwrite_file_commands !== "function") return;
+	try {
+		await templater.overwrite_file_commands(file);
+	} catch (e) {
+		new Notice(`Templater couldn't run in the recap: ${(e as Error).message}`);
+	}
+}
+
+/** Pick a session to recap: the one the call view shows first, then the board's order. */
+export class RecapSessionModal extends FuzzySuggestModal<SessionView> {
+	constructor(
+		private plugin: ClaudianCompanionPlugin,
+		private first?: string,
+	) {
+		super(plugin.app);
+		this.setPlaceholder("Save a recap of which session?");
+	}
+
+	getItems(): SessionView[] {
+		const all = this.plugin.store.sessions();
+		const shown = all.find((v) => v.model.id === this.first);
+		return shown ? [shown, ...all.filter((v) => v !== shown)] : all;
+	}
+
+	getItemText(v: SessionView): string {
+		return `${sessionTitle(v)} · ${STATE_LABEL[v.state]}`;
+	}
+
+	onChooseItem(v: SessionView): void {
+		void saveRecap(this.plugin, v.model.id);
+	}
+}

@@ -224,8 +224,8 @@
 
 /* replay (#8) */
 .cc-card-top .cc-card-time { margin-left: auto; }
-.cc-card-top .cc-card-replay { padding: 0 2px; height: auto; color: var(--text-faint); }
-.cc-card-top .cc-card-replay:hover { color: var(--text-normal); }
+.cc-card-top .cc-card-replay, .cc-card-top .cc-card-recap { padding: 0 2px; height: auto; color: var(--text-faint); }
+.cc-card-top .cc-card-replay:hover, .cc-card-top .cc-card-recap:hover { color: var(--text-normal); }
 .cc-replay-badge {
   font-size: var(--font-ui-smaller); font-weight: var(--font-semibold); text-transform: uppercase; letter-spacing: .04em;
   color: var(--text-on-accent); background: var(--interactive-accent); border-radius: var(--radius-s); padding: 1px 6px;

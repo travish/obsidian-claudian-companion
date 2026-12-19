@@ -91,3 +91,13 @@ export async function readJson<T>(path: string): Promise<T | undefined> {
 		return undefined;
 	}
 }
+
+/**
+ * The vault-relative path (forward slashes) of an absolute path inside the vault at `vaultBase`, or
+ * undefined. Either separator is accepted, and case is ignored (Windows and macOS file systems).
+ */
+export function vaultRelative(path: string, vaultBase: string): string | undefined {
+	const base = vaultBase.replace(/\\/g, "/").replace(/\/+$/, "");
+	const norm = path.replace(/\\/g, "/");
+	return base && norm.toLowerCase().startsWith(base.toLowerCase() + "/") ? norm.slice(base.length + 1) : undefined;
+}
