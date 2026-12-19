@@ -686,6 +686,7 @@ export class CallView extends ItemView {
 		if (!r) return;
 		// Play again from the start once the end is reached.
 		if (on && r.pos >= r.player.timeline.duration) r.pos = 0;
+		if (on) r.markerIndex = undefined; // a new run: Previous/Next go from the position again
 		r.playing = on;
 		r.lastTick = performance.now();
 		this.stopReplayTimer();
@@ -704,6 +705,7 @@ export class CallView extends ItemView {
 		if (r.dragging) return;
 		const end = r.player.timeline.duration;
 		r.pos = Math.min(end, r.pos + elapsed * r.speed);
+		if (elapsed > 0) r.markerIndex = undefined;
 		if (r.pos >= end) {
 			r.playing = false;
 			this.stopReplayTimer();
@@ -711,9 +713,11 @@ export class CallView extends ItemView {
 		this.render();
 	}
 
-	private seekTo(pos: number) {
+	/** Seek to `pos`. Only a marker jump (`keepMarker`) keeps the marker stepped to; any other move forgets it. */
+	private seekTo(pos: number, keepMarker = false) {
 		const r = this.replay;
 		if (!r) return;
+		if (!keepMarker) r.markerIndex = undefined;
 		r.pos = Math.max(0, Math.min(r.player.timeline.duration, pos));
 		this.render();
 	}
@@ -736,7 +740,7 @@ export class CallView extends ItemView {
 		const m = r?.player.timeline.markers[i];
 		if (!r || !m) return;
 		r.markerIndex = i;
-		this.seekTo(m.at);
+		this.seekTo(m.at, true);
 		// Shown under the timeline and read out by screen readers (the caption is a live region).
 		this.replay?.ui?.caption.setText(`${clockTime(m.t)} · ${m.label}`);
 	}
@@ -812,6 +816,7 @@ export class CallView extends ItemView {
 		});
 		range.oninput = () => {
 			r.pos = Number(range.value);
+			r.markerIndex = undefined;
 			this.scheduleReplayRender();
 		};
 		// The value is in milliseconds: arrow keys move a second, Page Up/Down ten (Home/End work as they are).

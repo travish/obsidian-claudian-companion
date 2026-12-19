@@ -21,9 +21,17 @@ export function morphChildren(target: Element, fresh: Element): void {
 /** Handlers the views set as properties: copied over, so the kept node runs the new closures. */
 const HANDLERS = ["onclick", "ondblclick", "onchange", "oninput", "onkeydown", "onpointerdown", "onpointerup"] as const;
 
+/**
+ * By node type, not `instanceof`: a pop-out window has its own `Element`, so its nodes fail an
+ * instanceof check against the main window's.
+ */
+function isElement(node: Node): node is Element {
+	return node.nodeType === 1; // Node.ELEMENT_NODE
+}
+
 function sameKind(o: Node, n: Node): boolean {
 	if (o.nodeType !== n.nodeType) return false;
-	if (!(o instanceof Element) || !(n instanceof Element)) return true;
+	if (!isElement(o) || !isElement(n)) return true;
 	// Form controls keep state in properties (a select's choice, an input's value): always replace them.
 	if (o.tagName !== n.tagName || o.tagName === "SELECT" || o.tagName === "INPUT" || o.tagName === "TEXTAREA") return false;
 	// A tile stands for one agent: never reuse it for another.
@@ -31,7 +39,7 @@ function sameKind(o: Node, n: Node): boolean {
 }
 
 function morphNode(o: Node, n: Node): void {
-	if (!(o instanceof Element) || !(n instanceof Element)) {
+	if (!isElement(o) || !isElement(n)) {
 		if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue;
 		return;
 	}
