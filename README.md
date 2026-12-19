@@ -92,6 +92,16 @@ npm run dev       # watch, redeploying on every rebuild
 
 `deploy` assumes the repo lives at `<vault>/.dev/obsidian-claudian-companion`; set `OBSIDIAN_PLUGIN_DIR` to deploy elsewhere.
 
+## Releasing
+
+Branches flow `develop` → `preview` → `main`. Work branches start from `develop` and merge into `preview` with conventional-commit messages.
+
+- Every push to `preview` runs release-please. It keeps one release PR open into `main`, which bumps the version in `package.json`, `package-lock.json` and `manifest.json` and updates `CHANGELOG.md`. Before version 1.0, `feat` bumps the minor version and `fix` the patch. A `Release-As: x.y.z` commit footer sets the version by hand.
+- Merge commits repeat their PR's title, which release-please would list as a second entry. The build workflow removes changelog lines that point at merge commits (`scripts/dedupe-changelog.mjs`), from both `CHANGELOG.md` and the release PR's body.
+- Merging the release PR into `main` tags the release (`0.2.0`, with no `v`, as Obsidian expects). The workflow then tests and builds the plugin, checks that `manifest.json` matches the tag, and attaches `main.js`, `manifest.json` and `styles.css` to the GitHub release. Those three files are what Obsidian installs.
+- After a release, a PR syncs `main` back into `develop`, and `preview` is moved forward to `main`.
+- `versions.json` maps a plugin version to the oldest Obsidian version it supports. Obsidian reads it only for apps older than `minAppVersion`, so add an entry only when `minAppVersion` changes.
+
 ## Credits
 
 Inspired by [Agent Standup](https://github.com/Atoll92/agent-standup) (MIT) by DoubleGeste, a VS Code extension that shows Claude Code sessions as a live team call. This plugin is an independent rewrite for Obsidian. It uses none of Agent Standup's name, logo or character art, and is not affiliated with Agent Standup, Claudian or Anthropic.

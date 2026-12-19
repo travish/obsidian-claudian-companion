@@ -12,6 +12,14 @@ on:
       - preview
   workflow_dispatch: {}
 
+# Runs one at a time, so two quick pushes can't retarget the release PR under each other.
+concurrency:
+  group: build-release
+  cancel-in-progress: false
+
+env:
+  RELEASE_BRANCH: release-please--branches--preview--components--obsidian-claudian-companion
+
 jobs:
   # --------------------------------------------------------------------------------------------------------------------
   # Job: build-release
@@ -32,6 +40,25 @@ jobs:
         run: git fetch --tags origin
 
       # ----------------------------------------------------------------------------------------------------------------
+      # Step: Point the Release PR back at preview
+      # Purpose: release-please only finds its open PR when the PR's base is the target branch
+      #          (preview). The last step below moves the PR to 'main', so without this step
+      #          release-please would not find it on the next run, and the PR's title and body
+      #          would never be refreshed.
+      # ----------------------------------------------------------------------------------------------------------------
+      - name: Retarget Release PR to Preview
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          PR_NUMBER=$(gh pr list --head "$RELEASE_BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+          if [ -n "$PR_NUMBER" ]; then
+            echo "Retargeting Release PR #$PR_NUMBER to 'preview' so release-please can update it..."
+            gh pr edit "$PR_NUMBER" --base preview
+          else
+            echo "No open Release PR on 'main'."
+          fi
+
+      # ----------------------------------------------------------------------------------------------------------------
       # Step: Release Please Action
       # Purpose:
       #   1. Analyzes commit messages (Conventional Commits) to determine the next version.
@@ -50,18 +77,55 @@ jobs:
           # Do not create the GitHub Release yet, just the PR
           skip-github-release: true
 
-      - name: Retarget Release PR to Main
-        # Only run if the previous step actually created/updated a PR
-        if: ${{ steps.build-release.outputs.pr }}
+      # ----------------------------------------------------------------------------------------------------------------
+      # Step: Remove duplicate changelog entries
+      # Purpose: Feature PRs are merged with merge commits whose body repeats the PR title, and
+      #          release-please reads that as a second commit, so each PR would be listed twice.
+      #          This drops the lines that point at merge commits, from CHANGELOG.md on the release
+      #          branch and from the Release PR's body (the GitHub release notes come from it).
+      #          It runs on every update because release-please rewrites the branch each time.
+      # ----------------------------------------------------------------------------------------------------------------
+      - name: Remove duplicate changelog entries
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-          # Pass the raw JSON string to an Env Var
-          PR_JSON: ${{ steps.build-release.outputs.pr }}
         run: |
-          # Use jq to parse the number from the Environment Variable
-          PR_NUMBER=$(echo "$PR_JSON" | jq -r .number)
-          
-          echo "Retargeting Release PR #$PR_NUMBER to 'main'..."
-          
-          # Change the base branch
-          gh pr edit $PR_NUMBER --base main
+          PR_NUMBER=$(gh pr list --head "$RELEASE_BRANCH" --base preview --state open --json number --jq '.[0].number // empty')
+          if [ -z "$PR_NUMBER" ]; then
+            echo "No open Release PR."
+            exit 0
+          fi
+
+          cp scripts/dedupe-changelog.mjs "$RUNNER_TEMP/dedupe.mjs"
+          git rev-list --merges origin/preview > "$RUNNER_TEMP/merges.txt"
+
+          git fetch origin "$RELEASE_BRANCH"
+          git checkout -B release-notes "origin/$RELEASE_BRANCH"
+          node "$RUNNER_TEMP/dedupe.mjs" "$RUNNER_TEMP/merges.txt" CHANGELOG.md
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -am "chore: remove duplicate changelog entries"
+            git push origin "HEAD:$RELEASE_BRANCH"
+          fi
+
+          gh pr view "$PR_NUMBER" --json body --jq .body > "$RUNNER_TEMP/body.md"
+          node "$RUNNER_TEMP/dedupe.mjs" "$RUNNER_TEMP/merges.txt" "$RUNNER_TEMP/body.md"
+          gh pr edit "$PR_NUMBER" --body-file "$RUNNER_TEMP/body.md"
+
+      # ----------------------------------------------------------------------------------------------------------------
+      # Step: Point the Release PR at main
+      # Purpose: The Release PR is merged into 'main'. The PR is looked up by its branch, not
+      #          from the step output, so it also goes back to 'main' on a run that changed nothing.
+      # ----------------------------------------------------------------------------------------------------------------
+      - name: Retarget Release PR to Main
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          PR_NUMBER=$(gh pr list --head "$RELEASE_BRANCH" --base preview --state open --json number --jq '.[0].number // empty')
+          if [ -n "$PR_NUMBER" ]; then
+            echo "Retargeting Release PR #$PR_NUMBER to 'main'..."
+            gh pr edit "$PR_NUMBER" --base main
+          else
+            echo "No open Release PR on 'preview'."
+          fi
