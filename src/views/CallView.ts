@@ -48,10 +48,12 @@ interface ReplayState {
 	/** The scrubber is being dragged: playback mustn't move it under the pointer. */
 	dragging: boolean;
 	timer?: number;
+	/** When playback last moved on (performance.now()), so it advances by the time that really passed. */
+	lastTick?: number;
 	/** The replayed session at `viewPos`, so a redraw doesn't rebuild it. */
 	view?: SessionView;
 	viewPos: number;
-	ui?: { play: HTMLElement; time: HTMLElement; range: HTMLInputElement; speeds: HTMLElement[] };
+	ui?: { play: HTMLElement; time: HTMLElement; range: HTMLInputElement; speeds: HTMLElement[]; caption: HTMLElement };
 }
 
 export class CallView extends ItemView {
@@ -86,6 +88,8 @@ export class CallView extends ItemView {
 	/** Replay mode; undefined in live mode. */
 	private replay?: ReplayState;
 	private replayLoading = false;
+	/** Bumped when a replay is started or abandoned, so a load that finishes late is dropped. */
+	private replayRequest = 0;
 	private replayFrame = 0;
 	/** The feed's scroll state, kept from scroll events: reading it while redrawing forces an extra layout. */
 	private tickerAtBottom = true;
@@ -110,7 +114,7 @@ export class CallView extends ItemView {
 	}
 
 	async setState(state: CallState, result: Parameters<ItemView["setState"]>[1]) {
-		this.endReplay();
+		this.cancelReplay();
 		this.pinned = state?.sessionId;
 		this.resetSelection();
 		if (this.els) this.render();
@@ -119,7 +123,7 @@ export class CallView extends ItemView {
 
 	/** Pin a session (from the board). Leaves replay mode. */
 	showSession(sessionId: string | undefined) {
-		this.endReplay();
+		this.cancelReplay();
 		this.pinned = sessionId;
 		this.resetSelection();
 		this.render();
@@ -197,7 +201,7 @@ export class CallView extends ItemView {
 	}
 
 	async onClose() {
-		this.endReplay();
+		this.cancelReplay();
 	}
 
 	/** The id of the session on show, if any. */
@@ -582,18 +586,21 @@ export class CallView extends ItemView {
 
 	/** Load a session's whole history and show it from the start, playing. */
 	async startReplay(sessionId: string) {
-		if (this.replayLoading) return;
 		const v = this.plugin.store.get(sessionId);
 		if (!v) {
 			new Notice("That session isn't on the board any more.");
 			return;
 		}
+		// The newest request wins: one still loading is dropped when it finishes.
+		const req = ++this.replayRequest;
 		this.replayLoading = true;
 		this.endReplay();
 		this.replayMessage("Loading the session…");
 		try {
 			const m = v.model;
 			const timeline = buildTimeline(await loadReplaySource(m.file, m.projectDir, m.id));
+			// Another session was picked, another replay started, or the view closed meanwhile.
+			if (req !== this.replayRequest) return;
 			if (!timeline.entries.length) {
 				new Notice("There's nothing to replay in this session yet.");
 				this.hideReplayBar();
@@ -615,18 +622,31 @@ export class CallView extends ItemView {
 			this.buildReplayBar();
 			this.play(true);
 		} catch (e) {
+			if (req !== this.replayRequest) return;
 			new Notice(e instanceof ReplayTooLarge ? `${e.message}.` : `Couldn't load the session for replay: ${(e as Error).message}`);
 			this.hideReplayBar();
 		} finally {
-			this.replayLoading = false;
-			if (!this.replay) this.render();
+			if (req === this.replayRequest) {
+				this.replayLoading = false;
+				if (!this.replay) this.render();
+			}
 		}
+	}
+
+	/** Leave replay mode, and drop a replay still loading. */
+	private cancelReplay() {
+		this.replayRequest++;
+		if (this.replayLoading) {
+			this.replayLoading = false;
+			this.hideReplayBar();
+		}
+		this.endReplay();
 	}
 
 	/** Leave replay mode, back to the live view of the same session. */
 	exitReplay() {
 		const id = this.replay?.sessionId;
-		this.endReplay();
+		this.cancelReplay();
 		this.pinned = id && this.plugin.store.get(id) ? id : undefined;
 		this.render();
 	}
@@ -655,6 +675,7 @@ export class CallView extends ItemView {
 		// Play again from the start once the end is reached.
 		if (on && r.pos >= r.player.timeline.duration) r.pos = 0;
 		r.playing = on;
+		r.lastTick = performance.now();
 		this.stopReplayTimer();
 		if (on) r.timer = window.setInterval(() => this.tick(), REPLAY_TICK_MS);
 		this.render();
@@ -662,9 +683,15 @@ export class CallView extends ItemView {
 
 	private tick() {
 		const r = this.replay;
-		if (!r?.playing || r.dragging) return;
+		if (!r?.playing) return;
+		// Move by the time that really passed: a slow redraw or a throttled timer mustn't slow playback.
+		// (Capped, so coming back to a window that was in the background doesn't leap ahead.)
+		const t = performance.now();
+		const elapsed = Math.min(1000, t - (r.lastTick ?? t));
+		r.lastTick = t;
+		if (r.dragging) return;
 		const end = r.player.timeline.duration;
-		r.pos = Math.min(end, r.pos + REPLAY_TICK_MS * r.speed);
+		r.pos = Math.min(end, r.pos + elapsed * r.speed);
 		if (r.pos >= end) {
 			r.playing = false;
 			this.stopReplayTimer();
@@ -679,14 +706,23 @@ export class CallView extends ItemView {
 		this.render();
 	}
 
-	/** Seek to the previous (`-1`) or next (`1`) timeline marker. */
+	/** Seek to the previous (`-1`) or next (`1`) timeline marker, and say which it is. */
 	private jumpMarker(dir: -1 | 1) {
 		const r = this.replay;
 		if (!r) return;
 		const ms = r.player.timeline.markers;
-		// Going back skips a marker just passed, so pressing again keeps moving back.
-		const target = dir < 0 ? [...ms].reverse().find((m) => m.at < r.pos - 500) : ms.find((m) => m.at > r.pos);
-		this.seekTo(target ? target.at : dir < 0 ? 0 : r.player.timeline.duration);
+		const target = dir < 0 ? [...ms].reverse().find((m) => m.at < r.pos) : ms.find((m) => m.at > r.pos);
+		if (target) this.goToMarker(target);
+		else {
+			this.seekTo(dir < 0 ? 0 : r.player.timeline.duration);
+			r.ui?.caption.setText(dir < 0 ? "Start of the session" : "End of the session");
+		}
+	}
+
+	private goToMarker(m: ReplayMarker) {
+		this.seekTo(m.at);
+		// Shown under the timeline and read out by screen readers (the caption is a live region).
+		this.replay?.ui?.caption.setText(`${clockTime(m.t)} · ${m.label}`);
 	}
 
 	/** Redraw at most once a frame while the scrubber is dragged. */
@@ -735,6 +771,7 @@ export class CallView extends ItemView {
 			const b = group.createEl("button", { text: `${n}×`, attr: { "aria-label": `Play at ${n}× speed` } });
 			b.onclick = () => {
 				r.speed = n;
+				r.lastTick = performance.now();
 				this.updateReplayBar();
 			};
 			return b;
@@ -744,14 +781,18 @@ export class CallView extends ItemView {
 
 		const track = el.createDiv({ cls: "cc-replay-track" });
 		const marks = track.createDiv({ cls: "cc-replay-markers" });
+		// Markers are buttons with their label, kept out of the tab order (a session can have hundreds):
+		// from the keyboard, the previous/next buttons step through them and the caption names each.
 		for (const m of tl.markers) {
-			const dot = marks.createSpan({ cls: `cc-replay-marker is-${m.kind}`, attr: { title: `${clockTime(m.t)} · ${m.label}` } });
+			const label = `${clockTime(m.t)} · ${m.label}`;
+			const dot = marks.createEl("button", { cls: `cc-replay-marker is-${m.kind}`, attr: { title: label, "aria-label": label, tabindex: "-1" } });
 			dot.style.left = `${tl.duration ? (m.at / tl.duration) * 100 : 0}%`;
-			dot.onclick = () => this.seekTo(m.at);
+			dot.onclick = () => this.goToMarker(m);
 		}
 		const range = track.createEl("input", {
 			cls: "cc-replay-range",
-			attr: { type: "range", min: "0", max: String(tl.duration), step: String(REPLAY_TICK_MS), "aria-label": "Replay position" },
+			// Step 1: the end of the timeline needn't be a round number, and the scrubber must reach it.
+			attr: { type: "range", min: "0", max: String(tl.duration), step: "1", "aria-label": "Replay position" },
 		});
 		range.oninput = () => {
 			r.pos = Number(range.value);
@@ -761,6 +802,7 @@ export class CallView extends ItemView {
 		range.onpointerup = range.onpointercancel = () => (r.dragging = false);
 		range.onchange = () => {
 			r.dragging = false;
+			r.ui?.caption.setText("");
 			this.seekTo(Number(range.value));
 		};
 
@@ -772,7 +814,8 @@ export class CallView extends ItemView {
 			item.createSpan({ cls: `cc-replay-marker is-${kind}` });
 			item.appendText(`${n} ${MARKER_NAMES[kind][n === 1 ? 0 : 1]}`);
 		}
-		r.ui = { play, time, range, speeds };
+		const caption = el.createDiv({ cls: "cc-replay-caption", attr: { "aria-live": "polite" } });
+		r.ui = { play, time, range, speeds, caption };
 		this.updateReplayBar();
 	}
 

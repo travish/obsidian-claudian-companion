@@ -254,3 +254,6 @@
 .cc-replay-markers .cc-replay-marker:hover { box-shadow: 0 0 0 2px var(--background-modifier-border-hover); }
 .cc-replay-legend { display: flex; flex-wrap: wrap; gap: var(--size-4-3); font-size: var(--font-ui-smaller); }
 .cc-replay-legend-item { display: inline-flex; align-items: center; gap: 4px; }
+.cc-replay-markers button.cc-replay-marker { padding: 0; min-width: 0; height: 8px; border: none; box-shadow: none; }
+.cc-replay-caption { font-size: var(--font-ui-smaller); color: var(--text-muted); min-height: 1em; }
+.cc-replay-caption:empty { display: none; }

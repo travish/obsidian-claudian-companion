@@ -82,9 +82,32 @@ export function planFromToolUse(model: SessionModel, name: string, input: Rec, t
 		// Only the known plan file, or a file in a Claude folder's plans: a project's own plans/ folder isn't one.
 		const known = typeof path === "string" && !!model.plan?.path && samePath(path, model.plan.path);
 		if (!known && !inClaudePlans(path)) return;
-		// An Edit's result is only in the file; the view reads it from there.
-		notePlan(model, t, { path, text: name === "Write" ? input.content : undefined, draft: true });
+		// An Edit of the plan text we have is applied to it, so a replay (which can't read the file as it
+		// was then) shows the edited plan. The live view reads the file itself.
+		const edited = name === "Write" ? input.content : known && model.plan?.text ? applyPlanEdits(model.plan.text, name === "Edit" ? [input] : input.edits) : undefined;
+		notePlan(model, t, { path, text: edited, draft: true });
 	}
+}
+
+/**
+ * Apply Edit / MultiEdit inputs (`old_string`, `new_string`, `replace_all`) to `text`, by Claude
+ * Code's rules: each old string must be found, and be unique unless `replace_all` is set. Returns
+ * undefined when an edit doesn't apply, since Claude Code would have rejected it too.
+ */
+export function applyPlanEdits(text: string, edits: unknown): string | undefined {
+	if (!Array.isArray(edits) || edits.length === 0) return undefined;
+	let out = text;
+	for (const e of edits as Rec[]) {
+		const from = e?.old_string;
+		const to = e?.new_string;
+		if (typeof from !== "string" || !from || typeof to !== "string") return undefined;
+		const first = out.indexOf(from);
+		if (first < 0) return undefined;
+		if (e.replace_all === true) out = out.split(from).join(to);
+		else if (out.indexOf(from, first + from.length) >= 0) return undefined;
+		else out = out.slice(0, first) + to + out.slice(first + from.length);
+	}
+	return out;
 }
 
 /** Plan news in ExitPlanMode's result: the plan as approved, and its file. */

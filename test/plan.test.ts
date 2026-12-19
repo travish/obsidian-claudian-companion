@@ -46,7 +46,7 @@ describe("plans in transcripts", () => {
 		applyRecord(m, use("w1", "Write", { file_path: PLAN_FILE, content: "# Draft" }, 2));
 		expect(m.plan!.text).toBe("# Draft");
 		applyRecord(m, use("e1", "Edit", { file_path: PLAN_FILE, old_string: "Draft", new_string: "Final" }, 3));
-		expect(m.plan).toMatchObject({ text: "# Draft", t: Date.parse(ts(3)) }); // the file has the edit
+		expect(m.plan).toMatchObject({ text: "# Final", t: Date.parse(ts(3)) }); // the edit is applied to the known text
 		applyRecord(m, attachment({ type: "plan_file_reference", planFilePath: PLAN_FILE, planContent: "# Final" }, 4));
 		expect(m.plan!.text).toBe("# Final");
 	});

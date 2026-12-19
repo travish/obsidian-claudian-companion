@@ -1,7 +1,7 @@
 import { promises as fsp } from "fs";
 import { join } from "path";
 import { agentIdFromFile, isMissing, listFiles, readJson } from "./paths";
-import { applyRecord, isAgentTool, linkSubagent, newSession, registerSubagent, SubagentMeta, userPromptText } from "./transcript";
+import { MAX_EVENTS, applyRecord, isAgentTool, linkSubagent, newSession, registerSubagent, SubagentMeta, userPromptText } from "./transcript";
 import { classifyWithReason, ClassifyOptions, currentTool, indicators } from "./state";
 import { MAIN_AGENT, SessionModel, SessionView, TextLimits } from "./types";
 
@@ -13,8 +13,13 @@ import { MAIN_AGENT, SessionModel, SessionView, TextLimits } from "./types";
 
 /** Idle gaps longer than this are shortened to it, so playback doesn't sit through pauses. */
 export const GAP_CAP_MS = 5_000;
-/** A snapshot of the rebuilt session is kept every this many records, to make seeking back cheap. */
+/** A snapshot of the rebuilt session is kept every this many records (or more, see MAX_SNAPSHOTS), to make seeking cheap. */
 export const SNAPSHOT_EVERY = 500;
+/**
+ * At most this many snapshots per session: each holds every message and tool id seen so far, so
+ * on long sessions they are spaced further apart rather than piling up.
+ */
+export const MAX_SNAPSHOTS = 40;
 /** Sessions whose transcripts add up to more than this aren't replayed (they are held in memory). */
 export const REPLAY_MAX_BYTES = 256 * 1024 * 1024;
 /** Playback speeds offered, as multiples of the (gap-shortened) session time. */
@@ -160,13 +165,30 @@ export function buildTimeline(src: ReplaySource, gapCap = GAP_CAP_MS): Timeline 
 	for (const e of entries) if (!e.t) e.t = start; // a transcript with no times at all
 	entries.sort((a, b) => a.t - b.t); // stable: the main transcript stays first on ties
 
+	// applyRecord reads a record's own timestamp: give one without a time the time it has here (on a copy).
+	for (const e of entries) if (!recTime(e.rec) && e.t) e.rec = { ...e.rec, timestamp: new Date(e.t).toISOString() };
+
 	const markers: ReplayMarker[] = [];
 	const toolNames = new Map<string, string>();
 	const seenTools = new Set<string>();
 	const failed = new Set<string>();
-	const window: (string | undefined)[] = [];
+	// Recent tool calls, as the board's loop indicator sees them: the last LOOP_WINDOW calls whose
+	// events are still among the session's last MAX_EVENTS events (older ones are dropped from memory).
+	const window: { key?: string; event: number }[] = [];
 	const counts = new Map<string, number>();
 	let repeating = 0; // inputs seen LOOP_REPEATS+ times in the window
+	let events = 0; // events applyRecord would have recorded so far
+	let hotName = "";
+	const expire = () => {
+		while (window.length && (window.length > LOOP_WINDOW || window[0].event <= events - MAX_EVENTS)) {
+			const old = window.shift()!.key;
+			if (!old) continue;
+			const n = counts.get(old)! - 1;
+			if (n === LOOP_REPEATS - 1) repeating--;
+			if (n) counts.set(old, n);
+			else counts.delete(old);
+		}
+	};
 
 	let at = 0;
 	for (let i = 0; i < entries.length; i++) {
@@ -177,10 +199,14 @@ export function buildTimeline(src: ReplaySource, gapCap = GAP_CAP_MS): Timeline 
 		const isMain = e.agentId === MAIN_AGENT;
 		// Older-style sub-agent records in the main file are skipped by applyRecord too.
 		if (isMain && rec.isSidechain) continue;
+		const wasRepeating = repeating > 0;
 		const content = rec.message?.content;
-		if (rec.type === "user") {
-			const prompt = isMain ? userPromptText(rec) : undefined;
-			if (prompt) markers.push({ kind: "prompt", at, t: e.t, label: `You: ${firstLine(prompt)}` });
+		if (rec.type === "user" && !rec.isMeta) {
+			const prompt = userPromptText(rec);
+			if (prompt) {
+				events++;
+				if (isMain) markers.push({ kind: "prompt", at, t: e.t, label: `You: ${firstLine(prompt)}` });
+			}
 			if (Array.isArray(content)) {
 				for (const b of content as Rec[]) {
 					if (b?.type !== "tool_result" || !b.is_error || typeof b.tool_use_id !== "string" || failed.has(b.tool_use_id)) continue;
@@ -190,8 +216,13 @@ export function buildTimeline(src: ReplaySource, gapCap = GAP_CAP_MS): Timeline 
 			}
 		} else if (rec.type === "assistant" && Array.isArray(content)) {
 			for (const b of content as Rec[]) {
+				if (b?.type === "text" && typeof b.text === "string" && b.text.trim()) {
+					events++;
+					continue;
+				}
 				if (b?.type !== "tool_use" || typeof b.id !== "string" || seenTools.has(b.id)) continue;
 				seenTools.add(b.id);
+				events++;
 				const name = String(b.name ?? "tool");
 				const input = (b.input ?? {}) as Rec;
 				toolNames.set(b.id, name);
@@ -201,26 +232,20 @@ export function buildTimeline(src: ReplaySource, gapCap = GAP_CAP_MS): Timeline 
 				}
 				// Same rule as the board's loop indicator: the same call 3+ times among the last 30.
 				const key = LOOP_IGNORED.has(name) ? undefined : name + JSON.stringify(input);
-				window.push(key);
+				window.push({ key, event: events });
 				if (key) {
 					const n = (counts.get(key) ?? 0) + 1;
 					counts.set(key, n);
 					if (n === LOOP_REPEATS) {
-						if (repeating === 0) markers.push({ kind: "loop", at, t: e.t, label: `Repeating ${name}` });
 						repeating++;
-					}
-				}
-				if (window.length > LOOP_WINDOW) {
-					const old = window.shift();
-					if (old) {
-						const n = counts.get(old)! - 1;
-						if (n === LOOP_REPEATS - 1) repeating--;
-						if (n) counts.set(old, n);
-						else counts.delete(old);
+						hotName = name;
 					}
 				}
 			}
 		}
+		expire();
+		// Judged once the record is fully counted, so a call that leaves the window in the same step is gone.
+		if (!wasRepeating && repeating > 0) markers.push({ kind: "loop", at, t: e.t, label: `Repeating ${hotName}` });
 	}
 	const metas = new Map(src.subs.map((s) => [s.agentId, s.meta] as const));
 	return { entries, markers, duration: at, start, end: entries.length ? entries[entries.length - 1].t : start, metas };
@@ -241,9 +266,13 @@ export class ReplayPlayer {
 	applied = 0;
 	private snapshots = new Map<number, SessionModel>();
 
+	/** Records between snapshots. */
+	readonly snapshotEvery: number;
+
 	constructor(readonly timeline: Timeline, private readonly init: ReplayInit) {
 		this.model = this.fresh();
 		this.snapshots.set(0, structuredClone(this.model));
+		this.snapshotEvery = Math.max(SNAPSHOT_EVERY, Math.ceil(timeline.entries.length / MAX_SNAPSHOTS));
 	}
 
 	private fresh(): SessionModel {
@@ -268,21 +297,40 @@ export class ReplayPlayer {
 	/** The session as it was at timeline position `pos`. */
 	seek(pos: number): SessionModel {
 		const n = this.countAt(pos);
-		if (n < this.applied) {
-			let k = Math.floor(n / SNAPSHOT_EVERY) * SNAPSHOT_EVERY;
-			while (!this.snapshots.has(k)) k -= SNAPSHOT_EVERY;
+		const every = this.snapshotEvery;
+		let k = Math.floor(n / every) * every;
+		while (!this.snapshots.has(k)) k -= every;
+		let changed = false;
+		// Start from a snapshot going back, or going forward when one is nearer than the current model.
+		if (n < this.applied || k > this.applied) {
 			// Snapshots stay untouched: work on a copy.
 			this.model = structuredClone(this.snapshots.get(k)!);
 			this.applied = k;
+			changed = true;
 		}
-		if (this.applied === n) return this.model;
 		while (this.applied < n) {
 			this.apply(this.timeline.entries[this.applied]);
 			this.applied++;
-			if (this.applied % SNAPSHOT_EVERY === 0 && !this.snapshots.has(this.applied)) this.snapshots.set(this.applied, structuredClone(this.model));
+			changed = true;
+			if (this.applied % every === 0 && !this.snapshots.has(this.applied)) this.snapshots.set(this.applied, structuredClone(this.model));
 		}
-		for (const a of this.model.agents.values()) linkSubagent(this.model, a);
+		if (changed) {
+			// Snapshots are taken before linking, so link after restoring one too.
+			for (const a of this.model.agents.values()) linkSubagent(this.model, a);
+			if (n === this.timeline.entries.length) this.finishUnlinked();
+		}
 		return this.model;
+	}
+
+	/**
+	 * At the end of the timeline, a sub-agent whose spawn call isn't known can't be finished by it:
+	 * use what its meta file says.
+	 */
+	private finishUnlinked() {
+		for (const a of this.model.agents.values()) {
+			if (a.isMain || a.finished || (a.spawnToolUseId && this.model.tools.has(a.spawnToolUseId))) continue;
+			if (this.timeline.metas.get(a.id)?.finished) a.finished = true;
+		}
 	}
 
 	private apply(e: ReplayEntry) {
