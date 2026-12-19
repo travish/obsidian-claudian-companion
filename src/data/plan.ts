@@ -100,6 +100,19 @@ export function planTitle(text: string, fallback: string): string {
 }
 
 /** A file name Obsidian accepts on every system: no path, link or reserved characters. */
+/**
+ * The plan-folder setting as a vault-relative folder path ("" for the vault's top folder),
+ * or undefined if it would point outside the vault: a `..` segment, a drive letter, or a
+ * UNC path. Leading and trailing slashes are dropped, since "/" means the vault's top.
+ */
+export function vaultFolder(raw: string): string | undefined {
+	const value = raw.trim().replace(/\\/g, "/");
+	if (/^[A-Za-z]:/.test(value) || value.startsWith("//")) return undefined;
+	const parts = value.split("/").map((p) => p.trim()).filter((p) => p !== "" && p !== ".");
+	if (parts.some((p) => p === "..")) return undefined;
+	return parts.join("/");
+}
+
 export function safeFileName(name: string, max = 80): string {
 	let clean = name
 		.replace(/[\\/:*?"<>|#^[\]\u0000-\u001f]/g, " ")
