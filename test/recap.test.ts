@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_TEXT_LIMITS } from "../src/data/types";
 import { ReplayPlayer, ReplaySource, buildTimeline } from "../src/data/replay";
 import { vaultRelative } from "../src/data/paths";
-import { RECAP_END, RECAP_START, RecapData, collectRecap, fillTemplate, localDateTime, mergeRecap, recapMarkdown, recapProperties, vaultLinker } from "../src/recap/buildRecap";
+import { RECAP_END, RECAP_START, RecapData, collectRecap, fillTemplate, guard, localDateTime, mergeRecap, noteSessionId, recapMarkdown, recapProperties, vaultLinker } from "../src/recap/buildRecap";
 
 const T0 = Date.parse("2026-12-19T10:00:00Z");
 const at = (s: number) => new Date(T0 + s * 1000).toISOString();
@@ -140,7 +140,7 @@ describe("recap notes", () => {
 		const value = (k: string, f?: string) => (k === "title" ? "T" : k === "date" ? `date(${f ?? "default"})` : undefined);
 		expect(fillTemplate("# {{title}}\n{{date:YYYY}} {{date}}\n{{recap}}\n{{unknown}}", value, "B")).toBe("# T\ndate(YYYY) date(default)\nB\n{{unknown}}");
 		expect(fillTemplate("Notes", value, "B")).toBe("Notes\n\nB\n");
-		expect(fillTemplate("$& {{recap}}", value, "$1")).toBe("$& $1"); // no replacement patterns
+		expect(fillTemplate("$& {{recap}}", value, "$1")).toBe("$& \n$1"); // no replacement patterns, and a line of its own
 	});
 });
 
@@ -247,6 +247,40 @@ describe("recap second review", () => {
 		// Markers mentioned in a sentence or shown in a code block aren't the block.
 		const mentions = `See ${RECAP_START} and ${RECAP_END} inline.\n\n\`\`\`\n${RECAP_START}\n${RECAP_END}\n\`\`\`\n`;
 		expect(mergeRecap(mentions, block)).toBe(mentions + "\n" + block + "\n");
+	});
+});
+
+describe("recap third review", () => {
+	it("make code-running fences, multi-line spans and <code> inert in any container", () => {
+		const d = recap([user("Steps:\n- ```dataviewjs\n  dv.paragraph(1)\n  ```\n\nand `\n$= dv.pages()` and <code>$= 1</code>", 0), say("ok", 1)]);
+		const md = recapMarkdown(d, vaultLinker(VAULT));
+		expect(md).toContain("> - ```\u200bdataviewjs");
+		expect(md).toMatch(/`\n> \u200b\$= dv\.pages\(\)`/);
+		expect(md).not.toMatch(/<code/i);
+		expect(guard("text ```js-engine\nx```")).toBe("text ```\u200bjs-engine\nx```");
+	});
+
+	it("don't take an inline ```code``` span for a fence when finding the block", () => {
+		const block = `${RECAP_START}\nnew\n${RECAP_END}`;
+		const note = `\`\`\`example\`\`\` is a code span.\n\n${RECAP_START}\nold\n${RECAP_END}\n`;
+		expect(mergeRecap(note, block)).toBe(`\`\`\`example\`\`\` is a code span.\n\n${block}\n`);
+	});
+
+	it("put an inline {{recap}} on lines of its own, so saving again finds it", () => {
+		const block = `${RECAP_START}\nfirst\n${RECAP_END}`;
+		const note = fillTemplate("## Recap: {{recap}} (auto)\n> {{recap}}", () => undefined, block);
+		expect(note).toBe(`## Recap: \n${block}\n (auto)\n> \n${block}`);
+		const again = mergeRecap(note, `${RECAP_START}\nsecond\n${RECAP_END}`);
+		expect(again.split(RECAP_START)).toHaveLength(3); // replaced in place, nothing appended
+		expect(again).toContain("second");
+	});
+
+	it("read the session id from a note's own frontmatter", () => {
+		expect(noteSessionId("---\ntitle: x\nsession_id: abc-1\n---\nbody")).toBe("abc-1");
+		expect(noteSessionId('---\nsession_id: "abc-2"\n---\n')).toBe("abc-2");
+		expect(noteSessionId("---\r\nsession_id: 'abc-3' # mine\r\n---\r\n")).toBe("abc-3");
+		expect(noteSessionId("---\nsession_id:\n---\n")).toBeUndefined();
+		expect(noteSessionId("session_id: abc\n")).toBeUndefined(); // not frontmatter
 	});
 });
 

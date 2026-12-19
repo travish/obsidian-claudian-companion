@@ -258,7 +258,8 @@ export function recapProperties(d: RecapData, links: RecapLinker): Record<string
 }
 
 /** Code block languages that run code when a note is read (Dataview, Datacore, JS Engine). */
-const LIVE_FENCES = /^((?:\s*>)*\s*(?:`{3,}|~{3,})\s*)(dataviewjs|dataview|datacorejs|datacore|js-engine)\b/gim;
+// Matched wherever the fence is (after a quote marker, in a list, mid-line): only the language is changed.
+const LIVE_FENCES = /((?:`{3,}|~{3,})\s*)(dataviewjs|dataview|datacorejs|datacore|js-engine)\b/gi;
 
 /**
  * Make transcript text inert, with zero-width spaces:
@@ -271,8 +272,11 @@ export function guard(text: string): string {
 	return text
 		.replace(/<!--\s*\/?claudian-companion:recap\s*-->/g, (m) => m.replace("<!--", "<!\u200b--"))
 		.replace(/<%/g, "<\u200b%")
-		.replace(/(`+)(\s*)(\$?=)/g, "$1$2\u200b$3")
-		.replace(LIVE_FENCES, "$1\u200b$2");
+		// A code span can run over lines, and the recap quotes prompts: allow quote markers in between.
+		.replace(/(`+)([\s>]*)(\$?=)/g, "$1$2\u200b$3")
+		.replace(LIVE_FENCES, "$1\u200b$2")
+		// Dataview also reads raw <code> elements: show the tag as text instead.
+		.replace(/<(code)\b/gi, "&lt;$1");
 }
 
 function quote(text: string): string {
@@ -369,10 +373,16 @@ function findRecapBlock(content: string): { from: number; to: number } | undefin
 		const here = offset;
 		offset += line.length + 1;
 		const trimmed = line.trim();
-		const f = /^(`{3,}|~{3,})/.exec(trimmed)?.[1];
-		if (f) {
-			if (!fence) fence = f;
-			else if (f[0] === fence[0] && f.length >= fence.length && trimmed === f) fence = undefined;
+		// An opening fence: backticks can't be followed by more backticks on the line (```x``` is a
+		// code span, not a fence); a closing one is the fence characters alone.
+		const f = /^(`{3,})[^`]*$|^(~{3,})/.exec(trimmed);
+		const run = f?.[1] ?? f?.[2];
+		if (run && !fence) {
+			fence = run;
+			continue;
+		}
+		if (fence) {
+			if (run && run[0] === fence[0] && run.length >= fence.length && trimmed === run) fence = undefined;
 			continue;
 		}
 		if (fence) continue;
@@ -380,6 +390,14 @@ function findRecapBlock(content: string): { from: number; to: number } | undefin
 		else if (trimmed === RECAP_END && start !== undefined) return { from: start, to: here + line.indexOf(RECAP_END) + RECAP_END.length };
 	}
 	return undefined;
+}
+
+/** The `session_id` in a note's frontmatter as written (not as cached), or undefined. */
+export function noteSessionId(content: string): string | undefined {
+	const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)?.[1];
+	const m = fm && /^session_id:[ \t]*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\r\n#]*?))[ \t]*(?:#.*)?$/m.exec(fm);
+	const id = m ? (m[1] ?? m[2] ?? m[3]) : undefined;
+	return id?.trim() || undefined;
 }
 
 /** `content` with its recap block replaced by `block`; with no whole block, the recap is added at the end. */
@@ -396,11 +414,14 @@ export function mergeRecap(content: string, block: string): string {
  */
 export function fillTemplate(template: string, value: (name: string, format?: string) => string | undefined, block: string): string {
 	let hasRecap = false;
-	const filled = template.replace(/{{\s*([a-z_]+)\s*(?::([^}]*))?}}/gi, (m, key: string, format?: string) => {
+	const filled = template.replace(/{{\s*([a-z_]+)\s*(?::([^}]*))?}}/gi, (m, key: string, format: string | undefined, at: number, all: string) => {
 		const k = key.toLowerCase();
 		if (k === "recap") {
 			hasRecap = true;
-			return block;
+			// The markers must stand on lines of their own to be found again: break the line around it.
+			const before = at > 0 && all[at - 1] !== "\n" ? "\n" : "";
+			const after = at + m.length < all.length && all[at + m.length] !== "\n" && all[at + m.length] !== "\r" ? "\n" : "";
+			return before + block + after;
 		}
 		return value(k, format?.trim() || undefined) ?? m;
 	});

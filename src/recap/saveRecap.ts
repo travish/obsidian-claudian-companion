@@ -4,7 +4,7 @@ import { occupiedPaths, safeFileName, uniqueNotePath, vaultFolder } from "../dat
 import { ReplayPlayer, ReplayTooLarge, buildTimeline, loadReplaySource } from "../data/replay";
 import { SessionView, STATE_LABEL } from "../data/types";
 import { sessionTitle } from "../ui/format";
-import { collectRecap, fillTemplate, guard, mergeRecap, recapMarkdown, recapProperties, vaultLinker } from "./buildRecap";
+import { collectRecap, fillTemplate, guard, mergeRecap, noteSessionId, recapMarkdown, recapProperties, vaultLinker } from "./buildRecap";
 
 /**
  * Recap notes made since Obsidian started, by session: a save right after the first may come before
@@ -61,7 +61,7 @@ export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: stri
 		const block = recapMarkdown(data, links);
 		const props = recapProperties(data, links);
 
-		const existing = findRecapNote(app, sessionId, vaultFolder(s.recapFolder));
+		const existing = await findRecapNote(app, sessionId, vaultFolder(s.recapFolder));
 		let file: TFile;
 		if (existing) {
 			await app.vault.process(existing, (text) => mergeRecap(text, block));
@@ -85,10 +85,14 @@ export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: stri
 }
 
 /** The note holding the session's recap, wherever it was moved: preferably one in the recap folder. */
-function findRecapNote(app: App, sessionId: string, folder: string | undefined): TFile | undefined {
-	// A note made since Obsidian started (still there, wherever it was moved): the cache may not know its id yet.
+async function findRecapNote(app: App, sessionId: string, folder: string | undefined): Promise<TFile | undefined> {
+	// A note made since Obsidian started (wherever it was moved): the cache may not know its id yet,
+	// so its frontmatter is read from the file. If its id was changed or removed since, it's forgotten.
 	const recent = made.get(sessionId);
-	if (recent && app.vault.getAbstractFileByPath(recent.path) === recent) return recent;
+	if (recent) {
+		if (app.vault.getAbstractFileByPath(recent.path) === recent && noteSessionId(await app.vault.cachedRead(recent)) === sessionId) return recent;
+		made.delete(sessionId);
+	}
 	const found = app.vault.getMarkdownFiles().filter((f) => app.metadataCache.getFileCache(f)?.frontmatter?.session_id === sessionId);
 	// The vault's top folder is "/" to Obsidian, "" in the setting.
 	const dir = folder === undefined ? undefined : folder ? normalizePath(folder) : "/";
