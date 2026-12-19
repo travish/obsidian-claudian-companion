@@ -15,6 +15,7 @@ Claudian runs Claude Code through the Agent SDK, so every chat is written as a n
 
   A sub-agent's full report is kept (up to 100,000 characters) even when tool output is limited.
 - **Context gauge**: each tile shows `ctx NN%`, how full the agent's context window is, with a thin bar that turns amber above 70% and red above 90%, so you can see compaction coming. Current Claude models have a 1M-token window, older ones 200K. If an agent uses more than its model's listed window, a 1M window is assumed (this covers 1M-context variants). You can override any model in settings.
+- **Session replay**: replay any session on the board from its start, like a video. The stage, shared screen, feed and plan show the session as it was at that moment. A timeline lets you scrub, play or pause at 1×, 4× or 16×, and jump between markers for your prompts, sub-agent spawns, failed tool calls and repeated calls. See [Replay](#replay).
 - **Status bar**: live counts, which turn red when a session needs you.
 - **Notifications**: when a session starts needing you, a notice says which one and why (a question, a plan to approve, a likely permission prompt, or a turn that ended with a question). Click it, or use its **Open live call** button (reachable with the keyboard), to open that session in the live call. When Obsidian isn't the focused window you also get a desktop notification; clicking it brings Obsidian to the front, restoring it if minimized. Each session alerts once per wait, and quiet hours can silence alerts.
 
@@ -24,6 +25,7 @@ CLI sessions started in the vault folder show up too.
 
 - *Claudian Companion: Open sessions board*
 - *Claudian Companion: Open live call*
+- *Claudian Companion: Replay the session in the live call*
 - *Claudian Companion: Refresh sessions now*
 - *Claudian Companion: Send a test notification*
 
@@ -52,6 +54,17 @@ Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project,
 - **Test runs**: vitest, jest, pytest, cargo test, go test and mocha are recognised in shell output, including live background output. The line shows failed, passed and skipped counts from the runner's last summary. `go test` without `-v` counts packages.
 - **Web**: only `http` and `https` links are shown, and they open in your browser.
 - **Other tools** show their input as JSON, any image, and their result.
+
+## Replay
+
+Start a replay with the ⟲ button on a session's card on the board, the same button in the live call's header, or the *Replay the session in the live call* command. **Exit replay** (or picking another session) goes back to the live view.
+
+- The whole session is read once, its main transcript and every sub-agent's, and merged into one timeline. Transcripts over 256 MB in total aren't replayed. The live view reads only the last 4 MB of a long transcript, so a replay can show more, for example higher token counts.
+- Pauses longer than 5 seconds are shortened to 5 seconds, so playback doesn't sit through idle time. The clock time shown is the real time of that moment.
+- Markers above the timeline: blue for your prompts, purple for sub-agent spawns, red for failed tool calls, and orange where the same call starts repeating (three times among the last 30, as the ♻ indicator counts). Hover over a marker to see what it is, click it to jump there, or use the ⏮ and ⏭ buttons to go from marker to marker.
+- The state badge and indicators are worked out for that moment.
+- The output of a background command is shown as it is now: the output file isn't recorded over time.
+- The plan section shows the plan as the transcript had it then, not the current plan file.
 
 ## Plans
 
