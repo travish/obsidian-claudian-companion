@@ -169,6 +169,7 @@ describe("recap review follow-ups", () => {
 			toolUse("r2", "Read", { file_path: "/vault/Notes/a.md" }, 2),
 			toolUse("r3", "Read", { file_path: "C:\\Vault\\A.md" }, 3),
 			toolUse("r4", "Read", { file_path: "c:/vault/a.md" }, 4),
+			...["r1", "r2", "r3", "r4"].map((id, i) => toolResult(id, 5 + i)),
 		]);
 		expect(d.files.map((f) => [f.path, f.reads])).toEqual([
 			["/vault/Notes/A.md", 1],
@@ -202,3 +203,50 @@ describe("recap review follow-ups", () => {
 		expect(JSON.stringify(recapProperties(d, links))).not.toContain("<%");
 	});
 });
+
+describe("recap second review", () => {
+	it("count only reads that succeeded, and normalize absolute paths", () => {
+		const d = recap([
+			user("Go", 0),
+			toolUse("r1", "Read", { file_path: "/vault/Notes/../Inbox.md" }, 1),
+			toolResult("r1", 2),
+			toolUse("r2", "Read", { file_path: "/vault/Inbox.md" }, 3),
+			toolResult("r2", 4),
+			toolUse("r3", "Read", { file_path: "/vault/missing.md" }, 5),
+			toolResult("r3", 6, true, "File does not exist."),
+			toolUse("r4", "Read", { file_path: "/vault/pending.md" }, 7), // no result yet
+		]);
+		expect(d.files).toEqual([{ path: "/vault/Inbox.md", reads: 2, edits: 0 }]);
+	});
+
+	it("link only files Obsidian has, inside the vault", () => {
+		const links = vaultLinker("/vault", (rel) => rel !== ".claude/settings.json");
+		expect(links.body("/vault/Inbox.md")).toBe("[[Inbox|Inbox]]");
+		expect(links.body("/vault/.claude/settings.json")).toBe("`/vault/.claude/settings.json`");
+		expect(links.property("/vault/.claude/settings.json")).toBe("/vault/.claude/settings.json");
+		expect(links.body("/vault/../outside.md")).toBe("`/vault/../outside.md`");
+		// Case counts outside Windows: /Vault isn't the vault at /vault.
+		expect(vaultRelative("/Vault/Inbox.md", "/vault")).toBeUndefined();
+		expect(vaultRelative("C:\\VAULT\\Inbox.md", "C:\\vault")).toBe("Inbox.md");
+	});
+
+	it("make Dataview queries and code blocks inert everywhere", () => {
+		const d = recap([user("Try `$= dv.pages().length` and `= this.file.name`\n```dataviewjs\ndv.paragraph(1)\n```", 0), say("ok", 1)]);
+		d.plan = "~~~dataview\nLIST\n~~~";
+		const md = recapMarkdown(d, vaultLinker(VAULT));
+		expect(md).not.toMatch(/`\$=|`=|```dataviewjs|~~~dataview/);
+		expect(md).toContain("> ```\u200bdataviewjs");
+		expect(md).toContain("> ~~~\u200bdataview");
+	});
+
+	it("find the recap block by whole marker lines, outside code", () => {
+		const block = `${RECAP_START}\nnew\n${RECAP_END}`;
+		// The end marker was deleted, then a save added a new block: the next save replaces only the new one.
+		const orphan = `${RECAP_START}\nold, end deleted\n\nMy notes.\n\n${RECAP_START}\nsecond\n${RECAP_END}\n`;
+		expect(mergeRecap(orphan, block)).toBe(`${RECAP_START}\nold, end deleted\n\nMy notes.\n\n${block}\n`);
+		// Markers mentioned in a sentence or shown in a code block aren't the block.
+		const mentions = `See ${RECAP_START} and ${RECAP_END} inline.\n\n\`\`\`\n${RECAP_START}\n${RECAP_END}\n\`\`\`\n`;
+		expect(mergeRecap(mentions, block)).toBe(mentions + "\n" + block + "\n");
+	});
+});
+

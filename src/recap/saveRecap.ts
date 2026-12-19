@@ -4,7 +4,13 @@ import { occupiedPaths, safeFileName, uniqueNotePath, vaultFolder } from "../dat
 import { ReplayPlayer, ReplayTooLarge, buildTimeline, loadReplaySource } from "../data/replay";
 import { SessionView, STATE_LABEL } from "../data/types";
 import { sessionTitle } from "../ui/format";
-import { collectRecap, fillTemplate, mergeRecap, recapMarkdown, recapProperties, vaultLinker } from "./buildRecap";
+import { collectRecap, fillTemplate, guard, mergeRecap, recapMarkdown, recapProperties, vaultLinker } from "./buildRecap";
+
+/**
+ * Recap notes made since Obsidian started, by session: a save right after the first may come before
+ * the metadata cache has read the new note's `session_id`, and must update it rather than add another.
+ */
+const made = new Map<string, TFile>();
 
 /** Sessions whose recap is being written: a second save of the same one is ignored. */
 const saving = new Set<string>();
@@ -50,7 +56,8 @@ export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: stri
 		}).seek(timeline.duration);
 		const title = sessionTitle(v);
 		const data = collectRecap(timeline.entries, model, title);
-		const links = vaultLinker(plugin.vaultPath);
+		// Only files Obsidian has (not hidden folders, nor files deleted since) are linked.
+		const links = vaultLinker(plugin.vaultPath, (rel) => app.vault.getAbstractFileByPath(normalizePath(rel)) instanceof TFile);
 		const block = recapMarkdown(data, links);
 		const props = recapProperties(data, links);
 
@@ -63,6 +70,7 @@ export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: stri
 			const created = await oneAtATime(() => createRecapNote(plugin, title, sessionId, block));
 			if (!created) return;
 			file = created;
+			made.set(sessionId, created);
 		}
 		await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => Object.assign(fm, props));
 		new Notice(existing ? `Recap updated: ${file.path}` : `Recap saved to ${file.path}`);
@@ -78,6 +86,9 @@ export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: stri
 
 /** The note holding the session's recap, wherever it was moved: preferably one in the recap folder. */
 function findRecapNote(app: App, sessionId: string, folder: string | undefined): TFile | undefined {
+	// A note made since Obsidian started (still there, wherever it was moved): the cache may not know its id yet.
+	const recent = made.get(sessionId);
+	if (recent && app.vault.getAbstractFileByPath(recent.path) === recent) return recent;
 	const found = app.vault.getMarkdownFiles().filter((f) => app.metadataCache.getFileCache(f)?.frontmatter?.session_id === sessionId);
 	// The vault's top folder is "/" to Obsidian, "" in the setting.
 	const dir = folder === undefined ? undefined : folder ? normalizePath(folder) : "/";
@@ -121,7 +132,8 @@ async function createRecapNote(plugin: ClaudianCompanionPlugin, title: string, s
 	if (templateSetting && !template) new Notice(`Recap template "${templateSetting}" not found: writing the recap without it.`);
 	const formats = coreTemplateFormats(app);
 	const values = (name: string) => (key: string, format?: string) => {
-		if (key === "title") return name;
+		// The name comes from the session's title: made inert like the rest of the transcript's text.
+		if (key === "title") return guard(name);
 		if (key === "session_id") return sessionId;
 		if (key === "date") return moment().format(format ?? formats.date);
 		if (key === "time") return moment().format(format ?? formats.time);

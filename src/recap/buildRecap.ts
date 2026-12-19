@@ -1,5 +1,5 @@
 import { posix, win32 } from "path";
-import { vaultRelative } from "../data/paths";
+import { WINDOWS_PATH, vaultRelative } from "../data/paths";
 import type { ReplayEntry } from "../data/replay";
 import { resultText, userPromptText } from "../data/transcript";
 import { MAIN_AGENT, SessionModel } from "../data/types";
@@ -95,10 +95,6 @@ export function collectRecap(entries: readonly ReplayEntry[], model: SessionMode
 				const tally = tools.get(name) ?? { calls: 0, failed: 0 };
 				tally.calls++;
 				tools.set(name, tally);
-				if (READ_TOOLS.has(name)) {
-					const f = fileOf(file);
-					if (f) f.reads++;
-				}
 				if (name === "TodoWrite" && lead && Array.isArray(input.todos)) {
 					todos = (input.todos as Rec[])
 						.filter((t) => typeof t?.content === "string" && t.content.trim())
@@ -120,9 +116,10 @@ export function collectRecap(entries: readonly ReplayEntry[], model: SessionMode
 					tools.get(call.name)!.failed++;
 					const first = errorLine(resultText(b.content));
 					errors.push({ t: e.t, tool: call.name, text: first.length > ERROR_CHARS ? first.slice(0, ERROR_CHARS) + "…" : first });
-				} else if (EDIT_TOOLS.has(call.name)) {
+				} else if (EDIT_TOOLS.has(call.name) || READ_TOOLS.has(call.name)) {
+					// Only calls that succeeded: a failed Read read nothing, a failed edit changed nothing.
 					const f = fileOf(call.file);
-					if (f) f.edits++;
+					if (f) f[EDIT_TOOLS.has(call.name) ? "edits" : "reads"]++;
 				}
 			}
 		}
@@ -157,14 +154,14 @@ export function collectRecap(entries: readonly ReplayEntry[], model: SessionMode
 	};
 }
 
-/** A Windows path (drive letter or UNC), whatever system reads the transcript. */
-const WINDOWS_PATH = /^([A-Za-z]:[\\/]|\\\\)/;
-
 /** The file a call names, made absolute against `cwd` (the folder it ran in) when it is relative. */
 function resolvePath(input: Rec, cwd: string | undefined): string | undefined {
 	const raw = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : undefined;
 	if (!raw?.trim()) return undefined;
-	if (WINDOWS_PATH.test(raw) || raw.startsWith("/") || !cwd) return raw;
+	// Normalized, so `a/../b.md` and `b.md` are one file, and a `..` can't hide that a path leaves the vault.
+	if (WINDOWS_PATH.test(raw)) return win32.normalize(raw);
+	if (raw.startsWith("/")) return posix.normalize(raw);
+	if (!cwd) return raw;
 	return WINDOWS_PATH.test(cwd) ? win32.join(cwd, raw) : posix.join(cwd, raw);
 }
 
@@ -191,10 +188,14 @@ export interface RecapLinker {
 /** Characters a wikilink target can't hold. */
 const LINK_UNSAFE = /[[\]|#^]/;
 
-export function vaultLinker(vaultBase: string): RecapLinker {
+/**
+ * Links for files in the vault at `vaultBase`. `inVault` says whether Obsidian has the file (a hidden
+ * folder, or a file deleted since, isn't): only those are linked, so no link points nowhere.
+ */
+export function vaultLinker(vaultBase: string, inVault: (rel: string) => boolean = () => true): RecapLinker {
 	const target = (path: string) => {
 		const rel = vaultRelative(path, vaultBase);
-		if (!rel || LINK_UNSAFE.test(rel)) return undefined;
+		if (!rel || LINK_UNSAFE.test(rel) || rel.split("/").includes("..") || !inVault(rel)) return undefined;
 		// Notes are linked without their extension, other files with it.
 		return { link: rel.replace(/\.md$/i, ""), name: rel.replace(/^.*\//, "").replace(/\.md$/i, "") };
 	};
@@ -256,14 +257,22 @@ export function recapProperties(d: RecapData, links: RecapLinker): Record<string
 	return props;
 }
 
+/** Code block languages that run code when a note is read (Dataview, Datacore, JS Engine). */
+const LIVE_FENCES = /^((?:\s*>)*\s*(?:`{3,}|~{3,})\s*)(dataviewjs|dataview|datacorejs|datacore|js-engine)\b/gim;
+
 /**
- * Make transcript text inert: it can't close the recap block early (a prompt quoting this plugin's
- * own markers), and Templater commands it quotes (`<% … %>`) can't run if Templater processes the note.
+ * Make transcript text inert, with zero-width spaces:
+ * - it can't close the recap block early (a prompt quoting this plugin's own markers);
+ * - Templater commands it quotes (`<% … %>`) can't run if Templater processes the note;
+ * - Dataview inline queries (`` `= …` ``, `` `$= …` ``) and code blocks that run code
+ *   (`dataviewjs` and the like) can't run when the note is read.
  */
 export function guard(text: string): string {
 	return text
 		.replace(/<!--\s*\/?claudian-companion:recap\s*-->/g, (m) => m.replace("<!--", "<!\u200b--"))
-		.replace(/<%/g, "<\u200b%");
+		.replace(/<%/g, "<\u200b%")
+		.replace(/(`+)(\s*)(\$?=)/g, "$1$2\u200b$3")
+		.replace(LIVE_FENCES, "$1\u200b$2");
 }
 
 function quote(text: string): string {
@@ -346,11 +355,37 @@ export function recapMarkdown(d: RecapData, links: RecapLinker): string {
 	return `${RECAP_START}\n${guard(out.slice(1).join("\n"))}\n\n${RECAP_END}`;
 }
 
-/** `content` with its recap block replaced by `block`; with no block yet, the recap is added at the end. */
+/**
+ * Where the recap block is: the first end marker, paired with the nearest start marker before it.
+ * Markers count only on a line of their own and outside fenced code, so a mention in your text is
+ * left alone, and a start whose end was deleted is skipped rather than paired with a later end.
+ * Offsets are of the start line's first character and just past the end marker.
+ */
+function findRecapBlock(content: string): { from: number; to: number } | undefined {
+	let fence: string | undefined;
+	let start: number | undefined;
+	let offset = 0;
+	for (const line of content.split("\n")) {
+		const here = offset;
+		offset += line.length + 1;
+		const trimmed = line.trim();
+		const f = /^(`{3,}|~{3,})/.exec(trimmed)?.[1];
+		if (f) {
+			if (!fence) fence = f;
+			else if (f[0] === fence[0] && f.length >= fence.length && trimmed === f) fence = undefined;
+			continue;
+		}
+		if (fence) continue;
+		if (trimmed === RECAP_START) start = here;
+		else if (trimmed === RECAP_END && start !== undefined) return { from: start, to: here + line.indexOf(RECAP_END) + RECAP_END.length };
+	}
+	return undefined;
+}
+
+/** `content` with its recap block replaced by `block`; with no whole block, the recap is added at the end. */
 export function mergeRecap(content: string, block: string): string {
-	const start = content.indexOf(RECAP_START);
-	const end = start >= 0 ? content.indexOf(RECAP_END, start) : -1;
-	if (start >= 0 && end >= 0) return content.slice(0, start) + block + content.slice(end + RECAP_END.length);
+	const found = findRecapBlock(content);
+	if (found) return content.slice(0, found.from) + block + content.slice(found.to);
 	return content.replace(/\s*$/, "") + (content.trim() ? "\n\n" : "") + block + "\n";
 }
 

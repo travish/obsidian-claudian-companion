@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { JsonlTail, applyRecord, newSession, registerSubagent } from "../src/data/transcript";
+import { JsonlTail, applyRecord, newSession, registerSubagent, userPromptText } from "../src/data/transcript";
 
 const T0 = Date.parse("2026-12-16T10:00:00Z");
 const at = (s: number) => new Date(T0 + s * 1000).toISOString();
@@ -45,6 +45,13 @@ describe("applyRecord", () => {
 		applyRecord(m, user("hello", 1, { isMeta: true }));
 		expect(m.events).toHaveLength(0);
 		expect(m.firstPrompt).toBeUndefined();
+	});
+
+	it("tells harness tags from markup the person typed, and skips compaction summaries", () => {
+		for (const text of ["<command-name>/clear</command-name>", "<local-command-stdout>x</local-command-stdout>", "<task-notification>\n<id>1</id>", "<user_memory_input>x"])
+			expect(userPromptText(user(text, 0)), text).toBeUndefined();
+		for (const text of ["<div>Make this a flexbox</div>", "<App /> won't render", "<b>bold</b> please"]) expect(userPromptText(user(text, 0)), text).toBe(text);
+		expect(userPromptText(user("This session is being continued…", 0, { isCompactSummary: true }))).toBeUndefined();
 	});
 
 	it("counts output tokens once per message id across split records", () => {
