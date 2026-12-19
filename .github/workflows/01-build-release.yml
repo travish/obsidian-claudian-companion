@@ -78,6 +78,41 @@ jobs:
           skip-github-release: true
 
       # ----------------------------------------------------------------------------------------------------------------
+      # Step: Remove duplicate changelog entries
+      # Purpose: Feature PRs are merged with merge commits whose body repeats the PR title, and
+      #          release-please reads that as a second commit, so each PR would be listed twice.
+      #          This drops the lines that point at merge commits, from CHANGELOG.md on the release
+      #          branch and from the Release PR's body (the GitHub release notes come from it).
+      #          It runs on every update because release-please rewrites the branch each time.
+      # ----------------------------------------------------------------------------------------------------------------
+      - name: Remove duplicate changelog entries
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          PR_NUMBER=$(gh pr list --head "$RELEASE_BRANCH" --base preview --state open --json number --jq '.[0].number // empty')
+          if [ -z "$PR_NUMBER" ]; then
+            echo "No open Release PR."
+            exit 0
+          fi
+
+          cp scripts/dedupe-changelog.mjs "$RUNNER_TEMP/dedupe.mjs"
+          git rev-list --merges origin/preview > "$RUNNER_TEMP/merges.txt"
+
+          git fetch origin "$RELEASE_BRANCH"
+          git checkout -B release-notes "origin/$RELEASE_BRANCH"
+          node "$RUNNER_TEMP/dedupe.mjs" "$RUNNER_TEMP/merges.txt" CHANGELOG.md
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -am "chore: remove duplicate changelog entries"
+            git push origin "HEAD:$RELEASE_BRANCH"
+          fi
+
+          gh pr view "$PR_NUMBER" --json body --jq .body > "$RUNNER_TEMP/body.md"
+          node "$RUNNER_TEMP/dedupe.mjs" "$RUNNER_TEMP/merges.txt" "$RUNNER_TEMP/body.md"
+          gh pr edit "$PR_NUMBER" --body-file "$RUNNER_TEMP/body.md"
+
+      # ----------------------------------------------------------------------------------------------------------------
       # Step: Point the Release PR at main
       # Purpose: The Release PR is merged into 'main'. The PR is looked up by its branch, not
       #          from the step output, so it also goes back to 'main' on a run that changed nothing.
