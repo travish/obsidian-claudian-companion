@@ -15,6 +15,7 @@ import { ScreenContext, callKey, renderTestSummary, renderToolBody } from "./scr
 import { testSummary } from "../data/testSummary";
 import { GAP_CAP_MS, REPLAY_SPEEDS, ReplayMarker, ReplayPlayer, ReplayTooLarge, buildTimeline, loadReplaySource, replayView, stepMarker } from "../data/replay";
 import { morphChildren } from "./morph";
+import { vaultRelative } from "../data/paths";
 
 const SPEAKING_MS = 8_000;
 const HIDE_FINISHED_MS = 2 * 60_000;
@@ -302,6 +303,12 @@ export class CallView extends ItemView {
 			setIcon(replay, "history");
 			replay.disabled = this.replayLoading;
 			replay.onclick = () => void this.startReplay(v.model.id);
+		}
+		if (v) {
+			const id = this.replay?.sessionId ?? v.model.id;
+			const recap = row.createEl("button", { cls: "clickable-icon cc-recap-save", attr: { "aria-label": "Save recap as note" } });
+			setIcon(recap, "file-text");
+			recap.onclick = () => void this.plugin.saveRecap(id);
 		}
 		if (!v) return;
 		const info = h.createDiv({ cls: "cc-call-info" });
@@ -1007,9 +1014,7 @@ export class CallView extends ItemView {
 
 	/** The vault-relative path of an absolute path inside the vault, or undefined. */
 	private vaultRelative(path: string): string | undefined {
-		const base = this.plugin.vaultPath.replace(/\\/g, "/").replace(/\/$/, "");
-		const norm = path.replace(/\\/g, "/");
-		return base && norm.toLowerCase().startsWith(base.toLowerCase() + "/") ? norm.slice(base.length + 1) : undefined;
+		return vaultRelative(path, this.plugin.vaultPath);
 	}
 
 	/** A resource URL for an image file in the vault, so it is shown without keeping a copy. */

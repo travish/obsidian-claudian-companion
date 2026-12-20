@@ -166,7 +166,7 @@ export function vaultFolder(raw: string): string | undefined {
 	return parts.join("/");
 }
 
-export function safeFileName(name: string, max = 80): string {
+export function safeFileName(name: string, max = 80, fallback = "Plan"): string {
 	let clean = name
 		.replace(/[\\/:*?"<>|#^[\]\u0000-\u001f]/g, " ")
 		.replace(/\s+/g, " ")
@@ -176,8 +176,8 @@ export function safeFileName(name: string, max = 80): string {
 		// Windows drops trailing dots and spaces.
 		.replace(/[. ]+$/, "");
 	// Windows reserves device names, also with an extension ("AUX", "nul.md").
-	if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(clean)) clean = `Plan ${clean}`;
-	return clean || "Plan";
+	if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(clean)) clean = `${fallback} ${clean}`;
+	return clean || fallback;
 }
 
 /** Paths already used in a folder listing (files and folders), lowercased: either kind blocks a new note's name. */

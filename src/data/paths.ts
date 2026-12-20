@@ -91,3 +91,18 @@ export async function readJson<T>(path: string): Promise<T | undefined> {
 		return undefined;
 	}
 }
+
+/** A Windows path (drive letter or UNC), whatever system reads it. */
+export const WINDOWS_PATH = /^([A-Za-z]:[\\/]|\\\\)/;
+
+/**
+ * The vault-relative path (forward slashes) of an absolute path inside the vault at `vaultBase`, or
+ * undefined. Either separator is accepted; case is ignored for Windows paths only.
+ */
+export function vaultRelative(path: string, vaultBase: string): string | undefined {
+	const base = vaultBase.replace(/\\/g, "/").replace(/\/+$/, "");
+	const norm = path.replace(/\\/g, "/");
+	if (!base) return undefined;
+	const inside = WINDOWS_PATH.test(vaultBase) ? norm.toLowerCase().startsWith(base.toLowerCase() + "/") : norm.startsWith(base + "/");
+	return inside ? norm.slice(base.length + 1) : undefined;
+}

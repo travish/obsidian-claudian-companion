@@ -70,7 +70,7 @@ export interface Timeline {
 
 export class ReplayTooLarge extends Error {
 	constructor(public readonly bytes: number) {
-		super(`The session's transcripts are too large to replay (${Math.round(bytes / 1024 / 1024)} MB)`);
+		super(`The session's transcripts are too large to read (${Math.round(bytes / 1024 / 1024)} MB)`);
 	}
 }
 
