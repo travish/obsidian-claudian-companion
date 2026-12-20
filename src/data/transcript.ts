@@ -447,7 +447,10 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 		if (promptText) {
 			if (isMain && !model.firstPrompt) model.firstPrompt = promptText.slice(0, 200);
 			if (!isMain && agent.firstPrompt === undefined) agent.firstPrompt = clip(promptText, REPORT_CHARS);
-			if (isMain) model.lastPrompt = clip(promptText, model.limits.messageChars);
+			if (isMain) {
+				model.lastPrompt = clip(promptText, model.limits.messageChars);
+				model.saidSincePrompt = false;
+			}
 			pushEvent(model, { kind: "prompt", agentId, ts: t, text: clip(promptText, model.limits.messageChars) });
 		}
 		return;
@@ -477,8 +480,10 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 	for (const block of msg.content as Rec[]) {
 		if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) {
 			const text = block.text.trim();
-			if (isMain) model.lastSay = text;
-			else agent.lastSay = clip(text, REPORT_CHARS);
+			if (isMain) {
+				model.lastSay = text;
+				model.saidSincePrompt = true;
+			} else agent.lastSay = clip(text, REPORT_CHARS);
 			pushEvent(model, { kind: "say", agentId, ts: t, text: clip(text, model.limits.messageChars) });
 		} else if (block?.type === "tool_use" && block.id) {
 			const call: ToolCall = {

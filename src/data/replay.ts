@@ -4,7 +4,7 @@ import { agentIdFromFile, isMissing, listFiles, readJson } from "./paths";
 import { MAX_EVENTS, applyRecord, isAgentTool, linkSubagent, newSession, registerSubagent, SubagentMeta, userPromptText } from "./transcript";
 import { classifyWithReason, ClassifyOptions, currentTool, indicators } from "./state";
 import { CodexThread, MAIN_AGENT, Provider, SessionModel, SessionView, TextLimits } from "./types";
-import { CodexTranslator, codexMeta, readZstText } from "./codex";
+import { CodexDataError, CodexTooLarge, CodexTranslator, codexMeta, readZstText } from "./codex";
 
 /**
  * Session replay (#8). The whole session (its main transcript and every sub-agent transcript) is
@@ -153,12 +153,16 @@ export async function loadCodexSource(threads: CodexThread[], maxBytes = REPLAY_
 			text = th.zst ? await readZstText(th.path, maxBytes - src.bytes) : await fsp.readFile(th.path, "utf8");
 		} catch (e) {
 			if (isMissing(e)) continue; // compressed or deleted since the poll
+			// Over what's left of the limit once decompressed: the session is too large, as for any transcript.
+			if (e instanceof CodexTooLarge) throw new ReplayTooLarge(maxBytes + 1);
+			if (e instanceof CodexDataError) continue; // a thread that can't be decoded is left out
 			throw e;
 		}
 		// Compressed threads are counted by what they hold.
 		src.bytes += th.zst ? Buffer.byteLength(text) : sizes[i];
 		if (src.bytes > maxBytes) throw new ReplayTooLarge(src.bytes);
-		const tr = new CodexTranslator(th.cwd, th.agentId === MAIN_AGENT ? undefined : th.born);
+		const sub = th.agentId !== MAIN_AGENT;
+		const tr = new CodexTranslator(th.cwd, sub ? th.born : undefined, sub ? th.agentId : undefined);
 		const records: unknown[] = [];
 		for (const r of parseJsonl(text)) records.push(...tr.translate(r as Rec));
 		if (th.agentId === MAIN_AGENT) src.main = records;

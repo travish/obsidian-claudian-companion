@@ -3,11 +3,14 @@ import type ClaudianCompanionPlugin from "../main";
 import { STATE_LABEL, STATE_ORDER, SessionState, SessionView } from "../data/types";
 import { relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
 import { BOARD_VIEW, CLAUDIAN_VIEW, providerBadge, renderIndicators, stateBadge } from "./shared";
+import { boardTitle } from "../ui/StatusBar";
 
 export class BoardView extends ItemView {
 	private collapsed = new Set<SessionState>(["done"]);
 	/** Sessions of more than one agent (Claude and Codex) are on the board. */
 	private mixed = false;
+	/** The title last shown, to refresh the tab when it changes. */
+	private shownTitle: string | undefined;
 
 	constructor(leaf: WorkspaceLeaf, private plugin: ClaudianCompanionPlugin) {
 		super(leaf);
@@ -17,7 +20,7 @@ export class BoardView extends ItemView {
 		return BOARD_VIEW;
 	}
 	getDisplayText() {
-		return "Claude sessions";
+		return boardTitle(this.plugin.store);
 	}
 	getIcon() {
 		return "layout-list";
@@ -39,7 +42,11 @@ export class BoardView extends ItemView {
 		const views = store.sessions();
 
 		const header = root.createDiv({ cls: "cc-board-header" });
-		header.createEl("h4", { text: this.plugin.store.codexEnabled ? "Agent sessions" : "Claude sessions" });
+		const title = boardTitle(this.plugin.store);
+		header.createEl("h4", { text: title });
+		// The tab's title follows when Codex sessions are turned on or off.
+		if (this.shownTitle !== undefined && this.shownTitle !== title) (this.leaf as unknown as { updateHeader?: () => void }).updateHeader?.();
+		this.shownTitle = title;
 		const actions = header.createDiv({ cls: "cc-actions" });
 		const callBtn = actions.createEl("button", { text: "Live call" });
 		callBtn.onclick = () => void this.plugin.openCall();

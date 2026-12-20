@@ -14,6 +14,7 @@
  * Format notes follow Agent Standup's reader (MIT), see the README's credits.
  */
 import { createReadStream, promises as fsp, statSync } from "fs";
+import { StringDecoder } from "string_decoder";
 import { homedir } from "os";
 import { join, posix, win32 } from "path";
 import { fileURLToPath } from "url";
@@ -50,6 +51,12 @@ export function codexFolderExists(setting: string): boolean {
  * which fails the poll so the board can tell a failed read from an empty one.
  */
 export class CodexDataError extends Error {}
+
+/** A thread larger than allowed once decompressed. */
+export class CodexTooLarge extends CodexDataError {}
+
+/** The most a compressed thread may hold, decompressed. */
+export const ZST_MAX_BYTES = 512 * 1024 * 1024;
 
 /** An error from the filesystem (rather than from decoding what was read). */
 function isFsError(e: unknown): boolean {
@@ -184,11 +191,27 @@ export class RolloutIndex {
 					listed.push({ ...f, mtimeMs: st.mtimeMs, size: st.size });
 				} catch (e) {
 					if (!isMissing(e)) throw e;
+					// Compressed (or opened again) since: the same thread in its other form, in the same folder.
+					const other = await otherForm(f);
+					if (other) listed.push(other);
 				}
 			}
 		}
 		this.files = new Map(listed.map((f) => [f.path, f]));
 		return onePerThread(listed);
+	}
+}
+
+/** A thread's file in its other form (`.jsonl` ↔ `.jsonl.zst`), if it exists now. */
+async function otherForm(f: RolloutFile): Promise<RolloutFile | undefined> {
+	if (!f.zst && !zstdAvailable()) return undefined;
+	const path = f.zst ? f.path.replace(/\.zst$/i, "") : f.path + ".zst";
+	try {
+		const st = await fsp.stat(path);
+		return { id: f.id, path, mtimeMs: st.mtimeMs, size: st.size, zst: !f.zst };
+	} catch (e) {
+		if (isMissing(e)) return undefined;
+		throw e;
 	}
 }
 
@@ -303,14 +326,76 @@ const zstdDecompress = (zlib as Rec).zstdDecompress ? promisify((zlib as Rec).zs
  * A compressed thread's text, read whole without blocking (at most `maxBytes` of it). Decoding
  * errors, and a thread over the limit, are a `CodexDataError`; filesystem errors are thrown as they are.
  */
-export async function readZstText(path: string, maxBytes = 512 * 1024 * 1024): Promise<string> {
+export async function readZstText(path: string, maxBytes = ZST_MAX_BYTES): Promise<string> {
 	if (!zstdDecompress) return "";
 	const data = await fsp.readFile(path);
+	let text: string;
 	try {
-		return (await zstdDecompress(data, { maxOutputLength: Math.max(1, maxBytes) })).toString("utf8");
+		text = (await zstdDecompress(data, { maxOutputLength: Math.max(1, maxBytes) })).toString("utf8");
 	} catch (e) {
-		throw new CodexDataError(String((e as Error)?.message ?? e));
+		const msg = String((e as Error)?.message ?? e);
+		throw (e as NodeJS.ErrnoException)?.code === "ERR_BUFFER_TOO_LARGE" ? new CodexTooLarge(msg) : new CodexDataError(msg);
 	}
+	if (cutOff(data.length, text)) throw new CodexDataError("the archive is cut off");
+	return text;
+}
+
+/**
+ * Whether decompressed text looks cut off. Node's zstd reports no error for an archive that ends
+ * early; it just gives less (often nothing). Codex ends every line with a newline, so an archive that
+ * gives nothing, or ends mid-line, is incomplete.
+ */
+function cutOff(inputBytes: number, text: string): boolean {
+	return inputBytes > 0 && (text.length === 0 || !text.endsWith("\n"));
+}
+
+/**
+ * A compressed thread's lines, decompressed as a stream and handed over one at a time, so a large
+ * archive neither blocks Obsidian nor is held whole. More than `maxBytes` is a `CodexTooLarge`;
+ * other decoding errors a `CodexDataError`; filesystem errors are thrown as they are.
+ */
+export function streamZstLines(path: string, onLine: (line: string) => void, maxBytes = ZST_MAX_BYTES): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const input = createReadStream(path);
+		const unzst = (zlib as Rec).createZstdDecompress() as NodeJS.ReadWriteStream & { destroy(): void };
+		const decoder = new StringDecoder("utf8");
+		let rest = "";
+		let size = 0;
+		let done = false;
+		const finish = (err?: unknown) => {
+			if (done) return;
+			done = true;
+			input.destroy();
+			unzst.destroy();
+			if (!err) resolve();
+			else reject(err instanceof CodexDataError || isFsError(err) ? err : new CodexDataError(String((err as Error)?.message ?? err)));
+		};
+		const lines = (text: string) => {
+			for (const l of text.split("\n")) if (l.trim()) onLine(l);
+		};
+		input.on("error", (e) => finish(e));
+		unzst.on("error", (e) => finish(e));
+		unzst.on("data", (chunk: Buffer) => {
+			if (done) return;
+			size += chunk.length;
+			if (size > maxBytes) return finish(new CodexTooLarge(`decompresses to more than ${maxBytes} bytes`));
+			const text = rest + decoder.write(chunk);
+			const cut = text.lastIndexOf("\n");
+			rest = text.slice(cut + 1);
+			try {
+				if (cut >= 0) lines(text.slice(0, cut));
+			} catch (e) {
+				finish(e);
+			}
+		});
+		unzst.on("end", () => {
+			if (done) return;
+			const last = rest + decoder.end();
+			// An unfinished last line (or nothing at all) means the archive was cut off; see `cutOff`.
+			finish(size === 0 || last.length > 0 ? new CodexDataError("the archive is cut off") : undefined);
+		});
+		input.pipe(unzst);
+	});
 }
 
 /** Parse JSONL text, skipping lines that aren't JSON. */
@@ -327,10 +412,6 @@ function parseLines(lines: Iterable<string>): unknown[] {
 	return out;
 }
 
-/** A compressed thread's records, read whole. */
-export async function readZstRecords(path: string, maxBytes = 512 * 1024 * 1024): Promise<unknown[]> {
-	return parseLines((await readZstText(path, maxBytes)).split("\n"));
-}
 
 /** How far past a range's end to read to finish the line that crosses it. */
 const LINE_OVERRUN = 1024 * 1024;
@@ -525,11 +606,19 @@ export class CodexTranslator {
 	/**
 	 * @param cwd where the thread runs, put on every record; relative file paths are resolved against it
 	 * @param born for a sub-agent, when it was started: earlier records are its parent's history
+	 * @param ns for a sub-agent's thread, a prefix for its call ids: the threads of a session share one
+	 *   map of calls, and ids (Codex's, or the ones made up for items without one) can repeat across threads
 	 */
 	constructor(
 		private readonly cwd?: string,
 		private readonly born?: number,
+		private readonly ns?: string,
 	) {}
+
+	/** A call id, unique across the session's threads. */
+	private key(id: string): string {
+		return this.ns ? `${this.ns}/${id}` : id;
+	}
 
 	/**
 	 * Learn the state left by records that won't be shown (those before the part of a long thread that
@@ -546,6 +635,8 @@ export class CodexTranslator {
 		}
 		// Calls opened before the read part can't be shown: their outputs, if read, are ignored.
 		this.open.clear();
+		// Token counts are deduplicated from the first one actually applied.
+		this.lastTotal = undefined;
 		return this.primedTurn ? [this.primedTurn] : [];
 	}
 
@@ -586,13 +677,15 @@ export class CodexTranslator {
 				message: { id: `codex-${this.n++}`, role: "assistant", model: this.model, content, stop_reason: stop, ...(usage ? { usage } : {}) },
 			});
 		};
-		const result = (id: string, text: unknown, isError: boolean) => {
-			if (!this.open.delete(id)) return;
-			user([{ type: "tool_result", tool_use_id: id, content: String(text ?? "").trimEnd(), is_error: isError }]);
+		/** Answer a call (by its key, see `key`). */
+		const answer = (key: string, text: unknown, isError: boolean) => {
+			if (!this.open.delete(key)) return;
+			user([{ type: "tool_result", tool_use_id: key, content: String(text ?? "").trimEnd(), is_error: isError }]);
 		};
+		const result = (id: string, text: unknown, isError: boolean) => answer(this.key(id), text, isError);
 		/** Close calls still open: a question answered in a typed reply, or everything when a turn ends. */
 		const closeOpen = (which: (name: string) => boolean, text: string, isError: boolean) => {
-			for (const [id, name] of [...this.open]) if (which(name)) result(id, text, isError);
+			for (const [key, name] of [...this.open]) if (which(name)) answer(key, text, isError);
 		};
 		const typed = (text: unknown) => {
 			const s = typedText(text);
@@ -605,10 +698,11 @@ export class CodexTranslator {
 			if (s) assistant([{ type: "text", text: s }], final ? "end_turn" : null);
 		};
 		const call = (id: string, name: string, input: Rec, at?: number) => {
-			if (!this.priming) this.open.set(id, name);
+			const key = this.key(id);
+			if (!this.priming) this.open.set(key, name);
 			// A call is placed when it started, never before what the file already said.
 			const when = at && at <= t ? Math.max(at, 0) : t;
-			assistant([{ type: "tool_use", id, name, input }], "tool_use", when);
+			assistant([{ type: "tool_use", id: key, name, input }], "tool_use", when);
 		};
 		const turn = (open: boolean) => {
 			const rec = { type: "turn", ...base(), open };
@@ -705,7 +799,7 @@ export class CodexTranslator {
 		}
 		if ((p.type === "function_call_output" || p.type === "custom_tool_call_output" || p.type === "local_shell_call_output") && id) {
 			// Only calls emitted here take an output (in the current format, the item already carried it).
-			if (!this.open.has(id)) return [];
+			if (!this.open.has(this.key(id))) return [];
 			let text: unknown = p.output;
 			let err = false;
 			if (typeof text === "string" && text[0] === "{") {
@@ -825,26 +919,32 @@ export const CODEX_HEAD_BYTES = 1024 * 1024;
 
 /**
  * New records of one thread, translated. A plain file is followed like a Claude transcript (read
- * from its tail at first, with the state before the tail primed); a compressed one is read whole,
+ * from its tail at first, with the state before the tail primed); a compressed one is streamed
  * once (`stale()` says when it changed, which needs the session rebuilt).
  */
 export class CodexThreadReader {
 	readonly translator: CodexTranslator;
 	private tail: JsonlTail | undefined;
 	private primed = false;
+	/** Records read from the tail but not yet applied (a read after it failed): applied next time. */
+	private pending: unknown[] | undefined;
 	/** Signature (mtime and size) of the compressed file when read, or when found unreadable. */
 	private zstSig = "";
-	/** The compressed file couldn't be decoded (at `zstSig`). */
+	/** The compressed file couldn't be decoded (at `zstSig`): it is left out of replay and recaps. */
 	bad = false;
+	/** A read stopped partway after applying records: only rebuilding the session reads it right. */
+	private broken = false;
 	/** The first prompt, from the head of a long thread (once read). */
 	firstPrompt: string | undefined;
 	private headRead = false;
 
+	/** @param ns a sub-agent thread's prefix for call ids (see `CodexTranslator`) */
 	constructor(
 		readonly file: RolloutFile,
 		head: CodexHead,
+		ns?: string,
 	) {
-		this.translator = new CodexTranslator(head.cwd, head.born);
+		this.translator = new CodexTranslator(head.cwd, head.born, ns);
 		if (!file.zst) this.tail = new JsonlTail(file.path);
 	}
 
@@ -860,6 +960,7 @@ export class CodexThreadReader {
 
 	/** Whether the file changed in a way that can't be read on from where this reader is: the session must be rebuilt. */
 	async stale(): Promise<boolean> {
+		if (this.broken) return true;
 		if (this.tail) {
 			// Truncated or replaced: the tail would start over and repeat what was read.
 			const sig = await this.sig();
@@ -870,41 +971,62 @@ export class CodexThreadReader {
 		return sig !== undefined && sig !== this.zstSig;
 	}
 
-	async read(): Promise<Rec[]> {
-		const out: Rec[] = [];
-		let raw: unknown[];
-		if (this.tail) {
-			raw = await this.tail.read();
-			// A long thread is read from its tail: learn the state the skipped part leaves first.
-			if (!this.primed && this.tail.startOffset > 0) {
-				const start = this.tail.startOffset;
-				const lines = await readLines(this.file.path, Math.max(0, start - PRIME_BYTES), start);
-				out.push(...this.translator.prime(parseLines(lines)));
-			}
-			this.primed = true;
-			if (this.tail.startOffset > 0 && !this.headRead) {
-				// The first prompt, from the head; retried next time if the read fails.
-				const lines = await readLines(this.file.path, 0, Math.min(CODEX_HEAD_BYTES, this.tail.startOffset));
-				this.firstPrompt = codexFirstPrompt(lines);
-				this.headRead = true;
-			}
-		} else {
-			const sig = await this.sig();
-			if (sig === undefined || sig === this.zstSig) return [];
-			try {
-				raw = await readZstRecords(this.file.path);
-				this.bad = false;
-			} catch (e) {
-				if (!(e instanceof CodexDataError)) throw e;
-				// Bad data in this thread only: skip it until the file changes.
-				this.zstSig = sig;
-				this.bad = true;
-				return [];
-			}
-			this.zstSig = sig;
+	/** Translate what is new and hand each record to `apply`. Returns how many were applied. */
+	async read(apply: (rec: Rec) => void): Promise<number> {
+		return this.tail ? this.readTail(this.tail, apply) : this.readZst(apply);
+	}
+
+	private async readTail(tail: JsonlTail, apply: (rec: Rec) => void): Promise<number> {
+		// The tail has moved past these once read, so keep them until they are applied.
+		const fresh = await tail.read();
+		this.pending = this.pending ? this.pending.concat(fresh) : fresh;
+		const start = tail.startOffset;
+		// A long thread is read from its tail. Read what the skipped part says first (all reads before
+		// anything changes, so a failed one is simply retried): the state it leaves, and the first prompt.
+		// `start + 1`: a line starting exactly at `start` is one the tail drops as possibly partial.
+		const primeLines = !this.primed && start > 0 ? await readLines(this.file.path, Math.max(0, start - PRIME_BYTES), start + 1) : undefined;
+		const headLines = !this.headRead && start > 0 ? await readLines(this.file.path, 0, Math.min(CODEX_HEAD_BYTES, start + 1)) : undefined;
+		let n = 0;
+		if (primeLines) {
+			for (const r of this.translator.prime(parseLines(primeLines))) apply(r), n++;
 		}
-		for (const r of raw) out.push(...this.translator.translate(r as Rec));
-		return out;
+		this.primed = true;
+		if (headLines) {
+			this.firstPrompt = codexFirstPrompt(headLines);
+			this.headRead = true;
+		}
+		const raw = this.pending;
+		this.pending = undefined;
+		for (const r of raw) for (const rec of this.translator.translate(r as Rec)) apply(rec), n++;
+		return n;
+	}
+
+	private async readZst(apply: (rec: Rec) => void): Promise<number> {
+		const sig = await this.sig();
+		if (sig === undefined || sig === this.zstSig) return 0;
+		let n = 0;
+		try {
+			await streamZstLines(this.file.path, (line) => {
+				let r: unknown;
+				try {
+					r = JSON.parse(line);
+				} catch {
+					return; // a corrupt line: skip
+				}
+				for (const rec of this.translator.translate(r as Rec)) apply(rec), n++;
+			});
+			this.bad = false;
+		} catch (e) {
+			if (!(e instanceof CodexDataError)) {
+				// A read failure partway: what was applied would be applied again by a retry.
+				if (n > 0) this.broken = true;
+				throw e;
+			}
+			// Bad data in this thread only: what came before it stays, the rest is skipped until the file changes.
+			this.bad = true;
+		}
+		this.zstSig = sig;
+		return n;
 	}
 }
 

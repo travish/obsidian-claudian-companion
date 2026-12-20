@@ -162,6 +162,11 @@ export interface SessionModel {
 	lastStopReason?: string | null;
 	/** Last text said by the main agent. */
 	lastSay?: string;
+	/**
+	 * False once the person typed a prompt after `lastSay`: a question in it has been answered, even if
+	 * the turn that follows ends without a new answer (an interrupted Codex turn).
+	 */
+	saidSincePrompt?: boolean;
 	/** Last prompt the person typed (clipped to the message limit). */
 	lastPrompt?: string;
 	/** message ids already counted for tokens (usage repeats across split records). */

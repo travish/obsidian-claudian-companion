@@ -1,15 +1,21 @@
 import { SessionStore } from "../data/store";
 
+/** The board's name: "Claude sessions", or "Agent sessions" once Codex sessions are read too. */
+export function boardTitle(store: SessionStore): string {
+	return store.codexEnabled ? "Agent sessions" : "Claude sessions";
+}
+
 export class StatusBar {
 	constructor(private el: HTMLElement, private store: SessionStore, onClick: () => void) {
 		el.addClass("cc-statusbar", "mod-clickable");
-		el.setAttr("aria-label", "Claude sessions: open board");
+		el.setAttr("aria-label", `${boardTitle(store)}: open board`);
 		el.addEventListener("click", onClick);
 	}
 
 	render(visible: boolean) {
 		this.el.toggle(visible);
 		if (!visible) return;
+		this.el.setAttr("aria-label", `${boardTitle(this.store)}: open board`);
 		const views = this.store.sessions();
 		const needs = views.filter((v) => v.state === "needs-you").length;
 		const working = views.filter((v) => v.state === "working").length;

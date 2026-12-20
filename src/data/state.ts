@@ -69,7 +69,8 @@ export function classifyWithReason(
 
 	if (age >= opts.doneMs) return { state: "done" };
 	if (age >= opts.idleMs) return { state: "idle" };
-	if (turnEnded && model.lastSay?.trimEnd().endsWith("?")) return needs("Ended its turn with a question");
+	// Only a question not yet answered: a prompt typed since then answers it.
+	if (turnEnded && model.saidSincePrompt !== false && model.lastSay?.trimEnd().endsWith("?")) return needs("Ended its turn with a question");
 	return { state: "waiting" };
 }
 

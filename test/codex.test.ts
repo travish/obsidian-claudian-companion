@@ -4,13 +4,17 @@ import { join } from "path";
 import { tmpdir } from "os";
 import * as zlib from "zlib";
 
-import { CodexThreadReader, CodexTranslator, FULL_SCAN_MS, RolloutIndex, inVaultFolder, listRollouts, parseHead, readLines, typedText } from "../src/data/codex";
+import { CodexThreadReader, CodexTooLarge, CodexTranslator, FULL_SCAN_MS, RolloutIndex, inVaultFolder, listRollouts, parseHead, readLines, readZstText, streamZstLines, typedText } from "../src/data/codex";
+import { ReplayTooLarge, loadCodexSource } from "../src/data/replay";
+import { agentName } from "../src/ui/Notifier";
+import { boardTitle } from "../src/ui/StatusBar";
 import { INITIAL_TAIL_BYTES } from "../src/data/transcript";
 import { applyRecord, newSession } from "../src/data/transcript";
 import { classify } from "../src/data/state";
 import { contextUsage } from "../src/data/models";
 import { SessionStore } from "../src/data/store";
 import { ReplayPlayer, buildTimeline, loadSessionSource } from "../src/data/replay";
+import { newSession as freshSession } from "../src/data/transcript";
 import { collectRecap } from "../src/recap/buildRecap";
 import { SessionModel } from "../src/data/types";
 
@@ -210,6 +214,30 @@ describe("Codex: translating a thread", () => {
 		expect(classify(m, T0 + 120_000)).toBe("working");
 	});
 
+	it("starts token deduplication afresh after priming, so a repeated total in the tail still counts", () => {
+		const usage = ev(1, { type: "token_count", info: { last_token_usage: { input_tokens: 10, output_tokens: 5 }, total_token_usage: { total_tokens: 15 }, model_context_window: 1000 } });
+		const tr = new CodexTranslator("/v");
+		tr.prime([usage]);
+		const m = freshSession("s", "f", "d");
+		for (const r of tr.translate({ ...usage, timestamp: at(2) })) applyRecord(m, r);
+		expect(m.agents.get("main")!.contextWindow).toBe(1000);
+		expect(m.agents.get("main")!.contextTokens).toBe(10);
+	});
+
+	it("does not ask again for a question already answered when the next turn is interrupted", () => {
+		const m = model([
+			ev(0, { type: "task_started" }),
+			item(1, { type: "AgentMessage", id: "a1", phase: "final_answer", content: [{ type: "text", text: "Shall I tidy them?" }] }),
+			ev(2, { type: "task_complete" }),
+			ev(5, { type: "task_started" }),
+			item(5, { type: "UserMessage", id: "u2", content: [{ type: "text", text: "Yes please" }] }),
+			ev(7, { type: "turn_aborted" }),
+		]);
+		expect(classify(m, T0 + 10_000)).not.toBe("needs-you");
+		// While unanswered, it does ask.
+		expect(classify(model([item(1, { type: "AgentMessage", id: "a1", phase: "final_answer", content: [{ type: "text", text: "Shall I?" }] }), ev(2, { type: "task_complete" })]), T0 + 10_000)).toBe("needs-you");
+	});
+
 	it("leaves out what Codex wraps around a typed prompt", () => {
 		expect(typedText("# Files mentioned by the user:\n- x.md\n## My request for Codex:\nDo it")).toBe("Do it");
 		expect(typedText("<send_user_message_question_reply>yes</send_user_message_question_reply>")).toBe("yes");
@@ -390,6 +418,107 @@ describe("Codex: sessions in the store", () => {
 		expect(v.state).toBe("working");
 	});
 
+	it("keeps a sub-agent's calls apart from the lead's when their ids are the same", async () => {
+		const { home, vault, day } = codexHome();
+		// The sub-agent's command has the same item id as one of the lead's ("c1").
+		writeFileSync(
+			join(day, `rollout-2026-12-19T10-01-00-${ID(2)}.jsonl`),
+			jsonl([
+				meta(vault, { timestamp: at(3), source: { subagent: { thread_spawn: { parent_thread_id: ID(1), agent_role: "explorer", agent_path: "root/list-notes" } } } }),
+				item(4, { type: "CommandExecution", id: "c1", command: "pwd", aggregated_output: "/sub", exit_code: 0, status: "completed" }),
+			]),
+		);
+		const s = store(home, vault);
+		await s.poll();
+		const m = s.get(ID(1))!.model;
+		expect(m.tools.get("c1")).toMatchObject({ agentId: "main", input: { command: "ls notes" }, result: "a.md\nb.md" });
+		expect(m.tools.get(`codex-${ID(2)}/c1`)).toMatchObject({ agentId: `codex-${ID(2)}`, input: { command: "pwd" }, result: "/sub" });
+		// Replay reads the same ids.
+		const end = new ReplayPlayer(buildTimeline(await loadSessionSource(m)), { id: m.id, provider: m.provider, file: m.file, projectDir: m.projectDir, limits: m.limits, leadName: "Lead" });
+		const replayed = end.seek(end.timeline.duration);
+		expect([...replayed.tools.keys()].sort()).toEqual([...m.tools.keys()].sort());
+	});
+
+	it("leaves a sub-agent thread that can't be decoded out of replay and recaps", async () => {
+		const { home, vault, day } = codexHome();
+		const plain = join(day, `rollout-2026-12-19T10-01-00-${ID(2)}.jsonl`);
+		const text = await fsp.readFile(plain, "utf8");
+		rmSync(plain);
+		// The first line decodes; the body is cut off.
+		const whole = zlib.zstdCompressSync(Buffer.from(text + jsonl(Array.from({ length: 3000 }, (_, i) => item(5, { type: "AgentMessage", id: `m${i}`, content: [{ type: "text", text: `${i} ${"y".repeat(i % 89)}` }] })))));
+		writeFileSync(plain + ".zst", whole.subarray(0, Math.floor(whole.length * 0.6)));
+		const s = store(home, vault);
+		await s.poll();
+		const m = s.get(ID(1))!.model;
+		expect(m.codexThreads?.map((t) => t.agentId)).toEqual(["main"]);
+		expect((await loadSessionSource(m)).subs).toEqual([]);
+	});
+
+	it("keeps thread heads for files that exist and drops those that don't, without flushing the rest", async () => {
+		const { home, vault, day } = codexHome();
+		const s = store(home, vault);
+		await s.poll();
+		const heads = (s as unknown as { codexHeads: Map<string, unknown> }).codexHeads;
+		const gone = join(day, `rollout-2026-12-19T10-02-00-${ID(3)}.jsonl`);
+		heads.set(gone, { child: false });
+		rmSync(gone);
+		const kept = [...heads.keys()].filter((k) => k !== gone);
+		await s.poll();
+		expect(heads.has(gone)).toBe(false);
+		for (const k of kept) expect(heads.has(k)).toBe(true);
+	});
+
+	it("reads the record at the exact start of a long thread's tail into its state", async () => {
+		const { home, vault, day } = codexHome();
+		const now = Date.now();
+		const tAt = (s: number) => new Date(now - 60_000 + s * 1000).toISOString();
+		const line = (o: unknown) => JSON.stringify(o) + "\n";
+		const prefix = line({ ...meta(vault), timestamp: tAt(0), payload: { ...meta(vault).payload, timestamp: tAt(0) } }) + line({ timestamp: tAt(0), type: "event_msg", payload: { type: "task_started" } });
+		// The record at the boundary sets the model; the tail after it only has an answer.
+		const boundary = line({ timestamp: tAt(1), type: "turn_context", payload: { model: "boundary-model" } });
+		const answer = line({ timestamp: tAt(30), type: "event_msg", payload: { type: "item_completed", item: { type: "AgentMessage", id: "a", phase: "commentary", content: [{ type: "text", text: "Working on it" }] } } });
+		// JsonlTail starts at size - INITIAL_TAIL_BYTES - 1: make the boundary record start exactly there.
+		const pad = (n: number) => line({ timestamp: tAt(2), type: "response_item", payload: { type: "reasoning", encrypted_content: "z".repeat(n) } });
+		const padBase = Buffer.byteLength(pad(0));
+		const after = INITIAL_TAIL_BYTES + 1 - Buffer.byteLength(boundary) - Buffer.byteLength(answer);
+		const filler = pad(after - padBase);
+		const before = Array.from({ length: 40 }, () => pad(10_000)).join("");
+		const file = join(day, `rollout-2026-12-19T12-30-00-${ID(8)}.jsonl`);
+		writeFileSync(file, prefix + before + boundary + filler + answer);
+		const size = Buffer.byteLength(prefix + before + boundary + filler + answer);
+		expect(size - INITIAL_TAIL_BYTES - 1).toBe(Buffer.byteLength(prefix + before));
+		const s = store(home, vault);
+		await s.poll();
+		expect(s.get(ID(8))!.model.model).toBe("boundary-model");
+	});
+
+	it("applies a tail batch once the reads before it succeed, after a failed attempt", async () => {
+		const { home, vault, day } = codexHome();
+		const now = Date.now();
+		const tAt = (s: number) => new Date(now - 60_000 + s * 1000).toISOString();
+		const lines = [
+			{ ...meta(vault), timestamp: tAt(0), payload: { ...meta(vault).payload, timestamp: tAt(0) } },
+			...Array.from({ length: Math.ceil(INITIAL_TAIL_BYTES / 4000) + 50 }, (_, i) => ({ timestamp: tAt(1), type: "response_item", payload: { type: "reasoning", encrypted_content: "x".repeat(4000) + i } })),
+			{ timestamp: tAt(30), type: "event_msg", payload: { type: "item_completed", item: { type: "UserMessage", id: "u", content: [{ type: "text", text: "Late prompt" }] } } },
+		];
+		const file = join(day, `rollout-2026-12-19T13-00-00-${ID(9)}.jsonl`);
+		writeFileSync(file, jsonl(lines));
+		const reader = new CodexThreadReader({ id: ID(9), path: file, mtimeMs: 0, size: 0, zst: false }, { child: false, cwd: vault });
+		const realOpen = fsp.open.bind(fsp);
+		let opens = 0;
+		const spy = vi.spyOn(fsp, "open").mockImplementation(((p: string, ...a: unknown[]) => {
+			// The tail's own read succeeds; the read of what's before it fails once.
+			if (String(p) === file && ++opens === 2) return Promise.reject(Object.assign(new Error("EACCES"), { code: "EACCES", syscall: "open" }));
+			return (realOpen as (...x: unknown[]) => unknown)(p, ...a);
+		}) as typeof fsp.open);
+		const got: Record<string, unknown>[] = [];
+		await expect(reader.read((r) => got.push(r))).rejects.toThrow("EACCES");
+		expect(got).toEqual([]);
+		await reader.read((r) => got.push(r));
+		spy.mockRestore();
+		expect(got.filter((r) => r.type === "user").map((r) => (r.message as { content: unknown }).content)).toEqual(["Late prompt"]);
+	});
+
 	it("reads no Codex sessions when they are turned off", async () => {
 		const { home, vault } = codexHome();
 		const s = store(home, vault, false);
@@ -484,9 +613,49 @@ describe("Codex: reading files", () => {
 		const f = join(root, "rollout-x-0199aaaa-0000-7000-8000-0000000000b1.jsonl.zst");
 		writeFileSync(f, Buffer.from("garbage"));
 		const reader = new CodexThreadReader({ id: "b1", path: f, mtimeMs: 0, size: 7, zst: true }, { child: false, cwd: "/v" });
-		expect(await reader.read()).toEqual([]);
+		expect(await reader.read(() => {})).toBe(0);
 		expect(reader.bad).toBe(true);
 		writeFileSync(f, zlib.zstdCompressSync(Buffer.from(JSON.stringify(item(1, { type: "UserMessage", id: "u", content: "hi" })) + "\n")));
 		expect(await reader.stale()).toBe(true);
+	});
+	it("finds a recently active thread in an older folder once it is compressed, between full walks", async () => {
+		const home = join(root, "codex");
+		const oldDay = join(home, "sessions", "2020", "01", "02");
+		mkdirSync(oldDay, { recursive: true });
+		const plain = join(oldDay, "rollout-x-0199aaaa-0000-7000-8000-0000000000c1.jsonl");
+		writeFileSync(plain, "{}\n");
+		const index = new RolloutIndex();
+		const now = Date.now();
+		const cutoff = now - 86_400_000;
+		expect((await index.list(home, cutoff, now)).map((f) => f.zst)).toEqual([false]);
+		rmSync(plain);
+		writeFileSync(plain + ".zst", zlib.zstdCompressSync(Buffer.from("{}\n")));
+		const quick = await index.list(home, cutoff, now + 1000);
+		expect(quick.map((f) => [f.path, f.zst])).toEqual([[plain + ".zst", true]]);
+	});
+
+	it("streams an archive's lines, including those split across chunks", async () => {
+		const f = join(root, "a.jsonl.zst");
+		const lines = Array.from({ length: 20_000 }, (_, i) => `{"n":${i},"pad":"${"é".repeat(i % 50)}"}`);
+		writeFileSync(f, zlib.zstdCompressSync(Buffer.from(lines.join("\n") + "\n")));
+		const got: string[] = [];
+		await streamZstLines(f, (l) => got.push(l));
+		expect(got).toEqual(lines);
+		await expect(streamZstLines(f, () => {}, 1000)).rejects.toBeInstanceOf(CodexTooLarge);
+	});
+
+	it("reports an archive too large to replay as too large, not as a decoding error", async () => {
+		const f = join(root, "rollout-x-0199aaaa-0000-7000-8000-0000000000d1.jsonl.zst");
+		writeFileSync(f, zlib.zstdCompressSync(Buffer.from(JSON.stringify(item(1, { type: "AgentMessage", id: "a", content: "x".repeat(200_000) })) + "\n")));
+		await expect(readZstText(f, 50_000)).rejects.toBeInstanceOf(CodexTooLarge);
+		await expect(loadCodexSource([{ agentId: "main", path: f, zst: true }], 50_000)).rejects.toBeInstanceOf(ReplayTooLarge);
+	});
+
+	it("names the agent in alerts and the board by provider", () => {
+		const v = (provider?: "codex") => ({ model: { provider } }) as never;
+		expect(agentName(v())).toBe("Claude");
+		expect(agentName(v("codex"))).toBe("Codex");
+		expect(boardTitle({ codexEnabled: false } as never)).toBe("Claude sessions");
+		expect(boardTitle({ codexEnabled: true } as never)).toBe("Agent sessions");
 	});
 });

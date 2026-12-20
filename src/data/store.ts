@@ -264,10 +264,7 @@ export class SessionStore extends Events {
 			this.codexBadHeads.set(f.path, sig);
 			return undefined;
 		}
-		if (head) {
-			if (this.codexHeads.size > 20_000) this.codexHeads.clear();
-			this.codexHeads.set(f.path, head);
-		}
+		if (head) this.codexHeads.set(f.path, head);
 		return head;
 	}
 
@@ -295,6 +292,9 @@ export class SessionStore extends Events {
 		const home = resolveCodexHome(this.opts.codexHome ?? "");
 		const files = await this.codexIndex.list(home, cutoff);
 		const byId = new Map(files.map((f) => [f.id, f]));
+		// Heads are kept for the files that exist, and dropped with them.
+		const paths = new Set(files.map((f) => f.path));
+		for (const cache of [this.codexHeads, this.codexBadHeads]) for (const path of cache.keys()) if (!paths.has(path)) cache.delete(path);
 		const families = new Map<string, CodexFamily>();
 		// Sessions with a thread active since the cutoff.
 		for (const f of files) {
@@ -363,32 +363,27 @@ export class SessionStore extends Events {
 	private async readCodexSession(t: Tracked, r: CodexReader, family: CodexFamily): Promise<boolean> {
 		const model = t.model;
 		let changed = false;
-		for (const rec of await r.main.read()) {
-			applyRecord(model, rec);
-			changed = true;
-		}
+		if (await r.main.read((rec) => applyRecord(model, rec))) changed = true;
 		if (r.main.firstPrompt && !t.headScanned) {
 			model.firstPrompt = r.main.firstPrompt.slice(0, 200);
 			t.headScanned = true;
 			changed = true;
 		}
-		const threads: CodexThread[] = [{ agentId: MAIN_AGENT, path: family.top.path, zst: family.top.zst, cwd: family.head.cwd }];
+		// Replay and recaps read these: a thread that can't be decoded is left out until its file changes.
+		const threads: CodexThread[] = r.main.bad ? [] : [{ agentId: MAIN_AGENT, path: family.top.path, zst: family.top.zst, cwd: family.head.cwd }];
 		for (const { file, head } of family.children) {
 			const agentId = CODEX_AGENT_PREFIX + file.id;
 			const parentId = head.parentId && head.parentId !== family.top.id ? CODEX_AGENT_PREFIX + head.parentId : MAIN_AGENT;
 			const thread: CodexThread = { agentId, path: file.path, zst: file.zst, cwd: head.cwd, born: head.born, type: head.role, name: head.task || head.nickname, parentId };
-			threads.push(thread);
 			let reader = r.subs.get(agentId);
 			if (!reader) {
-				reader = new CodexThreadReader(file, head);
+				reader = new CodexThreadReader(file, head, agentId);
 				r.subs.set(agentId, reader);
 				registerSubagent(model, agentId, codexMeta(thread));
 				changed = true;
 			}
-			for (const rec of await reader.read()) {
-				applyRecord(model, rec, agentId);
-				changed = true;
-			}
+			if (await reader.read((rec) => applyRecord(model, rec, agentId))) changed = true;
+			if (!reader.bad) threads.push(thread);
 		}
 		model.codexThreads = threads;
 		if (changed) for (const a of model.agents.values()) linkSubagent(model, a);
