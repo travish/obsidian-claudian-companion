@@ -93,7 +93,10 @@ async function findRecapNote(app: App, sessionId: string, folder: string | undef
 		if (app.vault.getAbstractFileByPath(recent.path) === recent && noteSessionId(await app.vault.cachedRead(recent)) === sessionId) return recent;
 		made.delete(sessionId);
 	}
-	const found = app.vault.getMarkdownFiles().filter((f) => app.metadataCache.getFileCache(f)?.frontmatter?.session_id === sessionId);
+	// The cache can lag behind an edit: each candidate is checked against its frontmatter as written.
+	const cached = app.vault.getMarkdownFiles().filter((f) => app.metadataCache.getFileCache(f)?.frontmatter?.session_id === sessionId);
+	const found: TFile[] = [];
+	for (const f of cached) if (noteSessionId(await app.vault.cachedRead(f)) === sessionId) found.push(f);
 	// The vault's top folder is "/" to Obsidian, "" in the setting.
 	const dir = folder === undefined ? undefined : folder ? normalizePath(folder) : "/";
 	const inFolder = dir !== undefined ? found.find((f) => f.parent?.path === dir) : undefined;

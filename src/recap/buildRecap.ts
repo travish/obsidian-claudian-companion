@@ -257,26 +257,36 @@ export function recapProperties(d: RecapData, links: RecapLinker): Record<string
 	return props;
 }
 
-/** Code block languages that run code when a note is read (Dataview, Datacore, JS Engine). */
-// Matched wherever the fence is (after a quote marker, in a list, mid-line): only the language is changed.
-const LIVE_FENCES = /((?:`{3,}|~{3,})\s*)(dataviewjs|dataview|datacorejs|datacore|js-engine)\b/gi;
+/**
+ * Code block languages that run code when a note is read: Dataview's, every Datacore one
+ * (`datacore`, `datacorejs`, `datacorejsx`, `datacorets`, `datacoretsx`…) and JS Engine's. Matched
+ * wherever the fence is (after a quote marker, in a list, mid-line): only the language is changed.
+ */
+const LIVE_FENCES = /((?:`{3,}|~{3,})[ \t]*)(dataview|datacore|js-engine)/gi;
 
 /**
- * Make transcript text inert, with zero-width spaces:
+ * Where the text of a code element can begin: just after backticks (a code span or fence, maybe
+ * over quoted lines), or at the start of a line, after indentation, quote or list markers (a fenced
+ * or indented block's first line). A `=` or `$=` there is how Dataview recognizes a query.
+ */
+const QUERY_START = /(`+[\s>]*|^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*)(\$?=)/gm;
+
+/**
+ * Make transcript text inert, with zero-width spaces (invisible, and kept out of what you'd copy
+ * from ordinary prose and code, which `=` mid-line never touches):
  * - it can't close the recap block early (a prompt quoting this plugin's own markers);
  * - Templater commands it quotes (`<% … %>`) can't run if Templater processes the note;
- * - Dataview inline queries (`` `= …` ``, `` `$= …` ``) and code blocks that run code
- *   (`dataviewjs` and the like) can't run when the note is read.
+ * - Dataview queries can't run, whatever code element holds the text: a `=` or `$=` where a code
+ *   element's text could begin (QUERY_START), so this holds also when a template supplies the
+ *   backticks (`` `{{title}}` ``); code blocks in languages that run code; and raw `<code>` tags.
  */
 export function guard(text: string): string {
 	return text
 		.replace(/<!--\s*\/?claudian-companion:recap\s*-->/g, (m) => m.replace("<!--", "<!\u200b--"))
 		.replace(/<%/g, "<\u200b%")
-		// A code span can run over lines, and the recap quotes prompts: allow quote markers in between.
-		.replace(/(`+)([\s>]*)(\$?=)/g, "$1$2\u200b$3")
+		.replace(QUERY_START, "$1\u200b$2")
 		.replace(LIVE_FENCES, "$1\u200b$2")
-		// Dataview also reads raw <code> elements: show the tag as text instead.
-		.replace(/<(code)\b/gi, "&lt;$1");
+		.replace(/<(code)\b/gi, "<\u200b$1");
 }
 
 function quote(text: string): string {
@@ -361,9 +371,10 @@ export function recapMarkdown(d: RecapData, links: RecapLinker): string {
 
 /**
  * Where the recap block is: the first end marker, paired with the nearest start marker before it.
- * Markers count only on a line of their own and outside fenced code, so a mention in your text is
- * left alone, and a start whose end was deleted is skipped rather than paired with a later end.
- * Offsets are of the start line's first character and just past the end marker.
+ * Markers count only on a line of their own, not indented as code (4 spaces or a tab), and outside
+ * fenced code, also fences inside lists and quotes. So an example in your text is left alone, and a
+ * start whose end was deleted is skipped rather than paired with a later end. Offsets are of the
+ * start line's first character and just past the end marker.
  */
 function findRecapBlock(content: string): { from: number; to: number } | undefined {
 	let fence: string | undefined;
@@ -373,19 +384,22 @@ function findRecapBlock(content: string): { from: number; to: number } | undefin
 		const here = offset;
 		offset += line.length + 1;
 		const trimmed = line.trim();
+		// Fences are looked for past any quote and list markers, so `- ```markdown` opens one too.
+		const inner = trimmed.replace(/^(?:(?:>|[-*+]|\d+[.)])[ \t]*)+/, "");
 		// An opening fence: backticks can't be followed by more backticks on the line (```x``` is a
 		// code span, not a fence); a closing one is the fence characters alone.
-		const f = /^(`{3,})[^`]*$|^(~{3,})/.exec(trimmed);
+		const f = /^(`{3,})[^`]*$|^(~{3,})/.exec(inner);
 		const run = f?.[1] ?? f?.[2];
 		if (run && !fence) {
 			fence = run;
 			continue;
 		}
 		if (fence) {
-			if (run && run[0] === fence[0] && run.length >= fence.length && trimmed === run) fence = undefined;
+			if (run && run[0] === fence[0] && run.length >= fence.length && inner === run) fence = undefined;
 			continue;
 		}
-		if (fence) continue;
+		// Indented code (4 spaces or a tab): an example, not a marker.
+		if (/^( {4}|[ ]{0,3}\t)/.test(line)) continue;
 		if (trimmed === RECAP_START) start = here;
 		else if (trimmed === RECAP_END && start !== undefined) return { from: start, to: here + line.indexOf(RECAP_END) + RECAP_END.length };
 	}

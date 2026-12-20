@@ -257,6 +257,7 @@ describe("recap third review", () => {
 		expect(md).toContain("> - ```\u200bdataviewjs");
 		expect(md).toMatch(/`\n> \u200b\$= dv\.pages\(\)`/);
 		expect(md).not.toMatch(/<code/i);
+		expect(md).toContain("<\u200bcode>");
 		expect(guard("text ```js-engine\nx```")).toBe("text ```\u200bjs-engine\nx```");
 	});
 
@@ -281,6 +282,38 @@ describe("recap third review", () => {
 		expect(noteSessionId("---\r\nsession_id: 'abc-3' # mine\r\n---\r\n")).toBe("abc-3");
 		expect(noteSessionId("---\nsession_id:\n---\n")).toBeUndefined();
 		expect(noteSessionId("session_id: abc\n")).toBeUndefined(); // not frontmatter
+	});
+});
+
+describe("recap fourth review", () => {
+	const Z = "\u200b";
+	it("make every Datacore language inert", () => {
+		for (const lang of ["datacore", "datacorejs", "datacorejsx", "datacorets", "datacoretsx", "dataview", "dataviewjs", "js-engine"])
+			expect(guard("```" + lang + "\nx\n```"), lang).toBe("```" + Z + lang + "\nx\n```");
+	});
+
+	it("break a query wherever a code element's text can start", () => {
+		expect(guard("```js\n$= dv.pages()\n```")).toBe("```js\n" + Z + "$= dv.pages()\n```"); // named fence
+		expect(guard("~~~\n= this.file.name\n~~~")).toBe("~~~\n" + Z + "= this.file.name\n~~~"); // tilde fence
+		expect(guard("Text\n\n    $= dv.pages()")).toBe("Text\n\n    " + Z + "$= dv.pages()"); // indented code
+		expect(guard("> - $= x")).toBe("> - " + Z + "$= x"); // quoted list item
+		expect(guard("$= dv.paragraph(1)")).toBe(Z + "$= dv.paragraph(1)"); // a title a template puts in backticks
+		expect(guard("let a = 1; b == c")).toBe("let a = 1; b == c"); // ordinary code is untouched
+	});
+
+	it("keep <code> readable while making it inert", () => {
+		expect(guard("Fix <code> styling")).toBe("Fix <" + Z + "code> styling");
+	});
+
+	it("skip markers in indented code and in fences inside lists", () => {
+		const block = `${RECAP_START}\nnew\n${RECAP_END}`;
+		const indented = `Example:\n\n    ${RECAP_START}\n    mine\n    ${RECAP_END}\n\n${RECAP_START}\nold\n${RECAP_END}\n`;
+		expect(mergeRecap(indented, block)).toBe(`Example:\n\n    ${RECAP_START}\n    mine\n    ${RECAP_END}\n\n${block}\n`);
+		const listed = `- \`\`\`markdown\n  ${RECAP_START}\n  mine\n  ${RECAP_END}\n  \`\`\`\n\n${RECAP_START}\nold\n${RECAP_END}\n`;
+		expect(mergeRecap(listed, block)).toBe(`- \`\`\`markdown\n  ${RECAP_START}\n  mine\n  ${RECAP_END}\n  \`\`\`\n\n${block}\n`);
+		// A list fence without example markers closes, and the real block after it is still found.
+		const closed = `- \`\`\`js\n  x\n  \`\`\`\n\n${RECAP_START}\nold\n${RECAP_END}\n`;
+		expect(mergeRecap(closed, block)).toBe(`- \`\`\`js\n  x\n  \`\`\`\n\n${block}\n`);
 	});
 });
 
