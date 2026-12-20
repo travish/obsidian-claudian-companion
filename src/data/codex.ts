@@ -238,10 +238,20 @@ export function typedText(t: unknown): string {
 	return s.trim();
 }
 
-/** A shell call's command as one line: `["bash", "-lc", "x"]` is `x`. */
-function shellText(c: unknown): string {
-	if (Array.isArray(c)) return c.length === 3 && /^-l?c$/.test(String(c[1])) ? String(c[2]) : c.join(" ");
-	return String(c ?? "");
+/** The flag after which a shell's arguments are the script: `-c`, `-lc`, PowerShell's `-Command`, cmd's `/c`. */
+const SCRIPT_FLAG = /^(-l?c|-Command|\/c)$/i;
+
+/**
+ * A shell call as the tool it ran in and its script: `["bash", "-lc", "x"]` is Bash running `x`, and
+ * `[".../pwsh.exe", "-Command", "x"]` (Codex on Windows) is PowerShell running `x`.
+ */
+function shellCall(c: unknown): { name: "Bash" | "PowerShell"; command: string } {
+	if (!Array.isArray(c)) return { name: "Bash", command: String(c ?? "") };
+	const args = c.map(String);
+	const exe = (args[0] ?? "").split(/[\\/]/).pop() ?? "";
+	const name = /^(pwsh|powershell)(\.exe)?$/i.test(exe) ? "PowerShell" : "Bash";
+	const flag = args.findIndex((a, i) => i > 0 && i < args.length - 1 && SCRIPT_FLAG.test(a));
+	return { name, command: flag > 0 ? args.slice(flag + 1).join(" ") : args.join(" ") };
 }
 
 /** The removed and added lines of a unified diff (what Claude Code's Edit calls old and new). */
@@ -413,7 +423,10 @@ export class CodexTranslator {
 				return out;
 			}
 			if (this.items) return out;
-			if (SHELL_CALLS.test(name)) call(id, "Bash", { command: shellText(a.command ?? a.cmd) });
+			if (SHELL_CALLS.test(name)) {
+				const sh = shellCall(a.command ?? a.cmd);
+				call(id, sh.name, { command: sh.command });
+			}
 			else if (name === "apply_patch") {
 				const files = patchFiles(a.input ?? a.patch);
 				if (!files.length) call(id, "Edit", { file_path: "", old_string: "", new_string: String(a.input ?? a.patch ?? "").slice(0, 500) });
@@ -484,7 +497,8 @@ export class CodexTranslator {
 				f.say(partsText(it.content), it.phase === "final_answer");
 				return;
 			case "CommandExecution": {
-				f.call(id, "Bash", { command: shellText(it.command) }, at);
+				const sh = shellCall(it.command);
+				f.call(id, sh.name, { command: sh.command }, at);
 				const output = it.aggregated_output != null ? String(it.aggregated_output) : [it.stdout, it.stderr].filter(Boolean).join("\n");
 				f.result(id, output, it.status === "failed" || (typeof it.exit_code === "number" && it.exit_code !== 0));
 				return;

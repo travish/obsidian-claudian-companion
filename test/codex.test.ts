@@ -120,6 +120,22 @@ describe("Codex: translating a thread", () => {
 		expect(m.agents.get("main")!.outputTokens).toBe(5);
 	});
 
+	it("shows a command run through PowerShell (Codex on Windows) as the script, in a PowerShell call", () => {
+		const pwsh = "C:\\Users\\me\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.exe";
+		const m = model([
+			item(1, { type: "CommandExecution", id: "p1", command: [pwsh, "-Command", "Get-ChildItem -Force"], aggregated_output: "x", exit_code: 0, status: "completed" }),
+			item(2, { type: "CommandExecution", id: "p2", command: ["powershell.exe", "-NoProfile", "-Command", "Get-Content a.md"], aggregated_output: "y", exit_code: 0, status: "completed" }),
+			item(3, { type: "CommandExecution", id: "p3", command: ["/bin/zsh", "-lc", "ls -la"], aggregated_output: "z", exit_code: 0, status: "completed" }),
+			item(4, { type: "CommandExecution", id: "p4", command: ["cmd.exe", "/c", "dir"], aggregated_output: "w", exit_code: 0, status: "completed" }),
+		]);
+		expect([...m.tools.values()].map((c) => [c.name, c.input.command])).toEqual([
+			["PowerShell", "Get-ChildItem -Force"],
+			["PowerShell", "Get-Content a.md"],
+			["Bash", "ls -la"],
+			["Bash", "dir"],
+		]);
+	});
+
 	it("leaves out what Codex wraps around a typed prompt", () => {
 		expect(typedText("# Files mentioned by the user:\n- x.md\n## My request for Codex:\nDo it")).toBe("Do it");
 		expect(typedText("<send_user_message_question_reply>yes</send_user_message_question_reply>")).toBe("yes");
