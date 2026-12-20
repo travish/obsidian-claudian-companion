@@ -88,6 +88,12 @@ export class BoardView extends ItemView {
 			ev.stopPropagation(); // not also the card's "open in the call view"
 			void this.plugin.replaySession(v.model.id);
 		};
+		const recap = top.createEl("button", { cls: "clickable-icon cc-card-recap", attr: { "aria-label": "Save recap as note" } });
+		setIcon(recap, "file-text");
+		recap.onclick = (ev) => {
+			ev.stopPropagation();
+			void this.plugin.saveRecap(v.model.id);
+		};
 
 		const meta = card.createDiv({ cls: "cc-card-meta" });
 		const subs = [...v.model.agents.values()].filter((a) => !a.isMain);

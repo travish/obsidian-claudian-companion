@@ -32,6 +32,10 @@ export interface CompanionSettings {
 	contextWindows: string;
 	/** Vault folder that "Save as note" writes plans to. */
 	planFolder: string;
+	/** Vault folder that new session recaps go to. */
+	recapFolder: string;
+	/** Note used as the template for new recaps (empty: none). */
+	recapTemplate: string;
 }
 
 type NumericKey = "feedPreviewChars" | "feedPreviewLines" | "storedMessageChars" | "storedResultChars";
@@ -56,6 +60,8 @@ export const DEFAULT_SETTINGS: CompanionSettings = {
 	quietEnd: "07:00",
 	contextWindows: "",
 	planFolder: "Claude plans",
+	recapFolder: "Claude recaps",
+	recapTemplate: "",
 };
 
 export class CompanionSettingTab extends PluginSettingTab {
@@ -225,6 +231,36 @@ export class CompanionSettingTab extends PluginSettingTab {
 					.setValue(s.planFolder)
 					.onChange(async (v) => {
 						s.planFolder = v;
+						await save();
+					}),
+			);
+
+		new Setting(containerEl).setName("Recaps").setHeading();
+		new Setting(containerEl)
+			.setName("Recap folder")
+			.setDesc(
+				`Where "Save recap as note" puts a new recap, relative to the vault. Empty means the vault's top folder. Saving again updates the session's recap note wherever it is. Default "${DEFAULT_SETTINGS.recapFolder}".`,
+			)
+			.addText((t) =>
+				t
+					.setPlaceholder(DEFAULT_SETTINGS.recapFolder)
+					.setValue(s.recapFolder)
+					.onChange(async (v) => {
+						s.recapFolder = v;
+						await save();
+					}),
+			);
+		new Setting(containerEl)
+			.setName("Recap template")
+			.setDesc(
+				"A note to start new recaps from (optional). {{recap}} marks where the recap goes (else it goes at the end); {{title}}, {{date}}, {{time}} and {{session_id}} are filled in, and Templater commands run if Templater is on.",
+			)
+			.addText((t) =>
+				t
+					.setPlaceholder("Templates/Session recap")
+					.setValue(s.recapTemplate)
+					.onChange(async (v) => {
+						s.recapTemplate = v;
 						await save();
 					}),
 			);

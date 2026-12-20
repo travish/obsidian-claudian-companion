@@ -226,15 +226,20 @@ function ts(rec: Rec): number {
 	return Number.isFinite(t) ? t : 0;
 }
 
-/** Text the harness injects into user turns; not something the person typed. */
+/**
+ * Text the harness injects into user turns; not something the person typed. Its tags have a hyphen
+ * or underscore in their name (`<command-name>`, `<local-command-stdout>`, `<system-reminder>`,
+ * `<task-notification>`…), which HTML tags don't: a prompt that starts with `<div>` or `<App />` is kept.
+ */
 function isInjected(text: string): boolean {
 	const t = text.trimStart();
-	return t.startsWith("<") || t.startsWith("[Request interrupted") || t.startsWith("Caveat:");
+	return /^<[A-Za-z][\w]*[-_][\w-]*[\s>/]/.test(t) || t.startsWith("[Request interrupted") || t.startsWith("Caveat:");
 }
 
 /** The text a person typed in a user record, or undefined (meta records, tool results only, injected text). */
 export function userPromptText(rec: Rec): string | undefined {
-	if (rec?.type !== "user" || rec.isMeta) return undefined;
+	// A compaction summary is written by Claude Code, not typed.
+	if (rec?.type !== "user" || rec.isMeta || rec.isCompactSummary) return undefined;
 	const content = rec.message?.content;
 	let text = "";
 	if (typeof content === "string") text = content;
@@ -261,7 +266,7 @@ export function setTitle(model: SessionModel, title: string, source: TitleSource
 	model.titleSource = source;
 }
 
-function resultText(content: unknown): string {
+export function resultText(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (Array.isArray(content)) {
 		return content

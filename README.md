@@ -16,6 +16,7 @@ Claudian runs Claude Code through the Agent SDK, so every chat is written as a n
   A sub-agent's full report is kept (up to 100,000 characters) even when tool output is limited.
 - **Context gauge**: each tile shows `ctx NN%`, how full the agent's context window is, with a thin bar that turns amber above 70% and red above 90%, so you can see compaction coming. Current Claude models have a 1M-token window, older ones 200K. If an agent uses more than its model's listed window, a 1M window is assumed (this covers 1M-context variants). You can override any model in settings.
 - **Session replay**: replay any session on the board from its start, like a video. The stage, shared screen, feed and plan show the session as it was at that moment. A timeline lets you scrub, play or pause at 1×, 4× or 16×, and jump between markers for your prompts, sub-agent spawns, failed tool calls and repeated calls. See [Replay](#replay).
+- **Session recaps**: save any session as a vault note: its prompts, the files it read and changed (linked when they are in the vault), tools, errors, to-dos, sub-agents and plan, with frontmatter for Bases. Saving again updates the same note. See [Recaps](#recaps).
 - **Status bar**: live counts, which turn red when a session needs you.
 - **Notifications**: when a session starts needing you, a notice says which one and why (a question, a plan to approve, a likely permission prompt, or a turn that ended with a question). Click it, or use its **Open live call** button (reachable with the keyboard), to open that session in the live call. When Obsidian isn't the focused window you also get a desktop notification; clicking it brings Obsidian to the front, restoring it if minimized. Each session alerts once per wait, and quiet hours can silence alerts.
 
@@ -26,6 +27,7 @@ CLI sessions started in the vault folder show up too.
 - *Claudian Companion: Open sessions board*
 - *Claudian Companion: Open live call*
 - *Claudian Companion: Replay the session in the live call*
+- *Claudian Companion: Save session recap as note*
 - *Claudian Companion: Refresh sessions now*
 - *Claudian Companion: Send a test notification*
 
@@ -38,6 +40,8 @@ Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project,
 **Context gauge:** per-model window overrides, one per line, e.g. `claude-opus-4-5 = 1m` (also `400k` or `400000`). Lines starting with `#` are ignored, and unreadable lines are flagged.
 
 **Plans:** the folder *Save as note* writes to (`Claude plans`; empty means the vault's top folder).
+
+**Recaps:** the folder new recaps go to (`Claude recaps`), and an optional template note.
 
 **Text limits:** feed preview length (300) and lines (3), stored message length (2000) and stored tool output length (6000); 0 means no limit.
 
@@ -84,6 +88,39 @@ project: "/path/to/project"
 approved: true
 plan-file: "brave-otter-of-5b91ab46-….md"
 ```
+
+## Recaps
+
+Save a recap with the 📄 button on a session's card on the board, the same button in the live call's header, or the *Save session recap as note* command (it asks which session, starting with the one the live call shows). The recap is built from the session's whole transcript, sub-agents included, so it also covers what the live view no longer keeps. It holds:
+
+- start, end and duration, the project, models, agents, output tokens and cost (when Claudian reports it);
+- every prompt you typed;
+- the files Claude changed (successful writes and edits only) and read, as `[[wikilinks]]` for files in the vault, else as paths;
+- calls and failures per tool, and the errors, each with its first line;
+- the last to-do list (TodoWrite), the sub-agents, and the plan, in a folded callout.
+
+The note's frontmatter works with Bases:
+
+```yaml
+type: claude-recap
+title: Tidy the inbox
+session_id: 5b91ab46-…
+project: /path/to/project
+started: 2026-12-18T14:03:10
+ended: 2026-12-18T15:20:41
+duration_minutes: 78
+cost: 1.24
+output_tokens: 48210
+models: [opus-5-5]
+agents: [Explore the vault]
+prompts: 6
+errors: 1
+files: ["[[Notes/Inbox]]", /path/outside/the/vault.txt]
+```
+
+**Saving again** finds the note by its `session_id`, wherever you moved it, and updates it: the recap sits between `<!-- claudian-companion:recap -->` markers, and only that part and these properties change. Text you add outside the markers, and other properties, are kept. If you delete the markers, the next save adds the recap at the end.
+
+**Template:** a new recap can start from a note (the *Recap template* setting: a vault path or note name). `{{recap}}` marks where the recap goes, else it goes at the end. `{{title}}`, `{{date}}`, `{{time}}` (with formats, e.g. `{{date:YYYY-MM-DD}}`, defaulting to core Templates' formats) and `{{session_id}}` are filled in. When Templater is enabled, its commands then run in the new note. The template is used only when the note is created.
 
 ## Background command output
 
