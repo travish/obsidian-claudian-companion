@@ -126,7 +126,9 @@ export async function loadReplaySource(file: string, projectDir: string, session
 
 /** Every record of a session, Claude Code's or Codex's (translated), for replay and recaps. */
 export async function loadSessionSource(m: SessionModel, maxBytes = REPLAY_MAX_BYTES): Promise<ReplaySource> {
-	if (m.provider === "codex" && m.codexThreads?.length) return loadCodexSource(m.codexThreads, maxBytes);
+	// By provider, even with no threads listed (all unreadable, or not polled yet): a Codex session's
+	// files are never Claude transcripts.
+	if (m.provider === "codex") return loadCodexSource(m.codexThreads ?? [], maxBytes);
 	return loadReplaySource(m.file, m.projectDir, m.id, maxBytes);
 }
 
@@ -158,8 +160,9 @@ export async function loadCodexSource(threads: CodexThread[], maxBytes = REPLAY_
 			if (e instanceof CodexDataError) continue; // a thread that can't be decoded is left out
 			throw e;
 		}
-		// Compressed threads are counted by what they hold.
-		src.bytes += th.zst ? Buffer.byteLength(text) : sizes[i];
+		// Counted by what was read: a compressed thread by what it holds, a plain one as it is now (it
+		// may have grown since the size check above).
+		src.bytes += Buffer.byteLength(text);
 		if (src.bytes > maxBytes) throw new ReplayTooLarge(src.bytes);
 		const sub = th.agentId !== MAIN_AGENT;
 		const tr = new CodexTranslator(th.cwd, sub ? th.born : undefined, sub ? th.agentId : undefined);

@@ -49,6 +49,8 @@ interface CodexReader {
 	main: CodexThreadReader;
 	/** Sub-agent threads, by agent id. */
 	subs: Map<string, CodexThreadReader>;
+	/** Threads left out as unreadable (see `SessionStore.codexBadThreads`), by path. */
+	skipped: Set<string>;
 }
 
 interface Tracked {
@@ -83,6 +85,11 @@ export class SessionStore extends Events {
 	private codexNames = { sig: "", names: new Map<string, string>() };
 	/** Threads whose archive couldn't be decoded, with the file signature it failed at. */
 	private codexBadHeads = new Map<string, string>();
+	/**
+	 * Archives found unreadable after some of their records were applied, with the file signature then.
+	 * Their sessions are rebuilt without them (a question they left open would stay open), until they change.
+	 */
+	private codexBadThreads = new Map<string, string>();
 	private codexIndex = new RolloutIndex();
 	lastError: string | undefined;
 
@@ -294,7 +301,7 @@ export class SessionStore extends Events {
 		const byId = new Map(files.map((f) => [f.id, f]));
 		// Heads are kept for the files that exist, and dropped with them.
 		const paths = new Set(files.map((f) => f.path));
-		for (const cache of [this.codexHeads, this.codexBadHeads]) for (const path of cache.keys()) if (!paths.has(path)) cache.delete(path);
+		for (const cache of [this.codexHeads, this.codexBadHeads, this.codexBadThreads]) for (const path of cache.keys()) if (!paths.has(path)) cache.delete(path);
 		const families = new Map<string, CodexFamily>();
 		// Sessions with a thread active since the cutoff.
 		for (const f of files) {
@@ -331,9 +338,16 @@ export class SessionStore extends Events {
 				this.tracked.set(id, t);
 				changed = true;
 			}
+			if (await this.readCodexSession(t, t.codex!, family)) changed = true;
+			if (this.foundBadThreads(t.codex!)) {
+				// Records from a thread that turned out unreadable were applied: start over without it.
+				t = this.newCodexSession(family, home);
+				this.tracked.set(id, t);
+				await this.readCodexSession(t, t.codex!, family);
+				changed = true;
+			}
 			const name = names.get(id);
 			if (name) setTitle(t.model, name, "ai");
-			if (await this.readCodexSession(t, t.codex!, family)) changed = true;
 		}
 		return changed;
 	}
@@ -342,7 +356,7 @@ export class SessionStore extends Events {
 		const model = newSession(family.top.id, family.top.path, home, this.opts.limits);
 		model.provider = "codex";
 		model.agents.get(MAIN_AGENT)!.name = this.opts.leadName || "Lead";
-		return { model, headScanned: false, codex: { main: new CodexThreadReader(family.top, family.head), subs: new Map() } };
+		return { model, headScanned: false, codex: { main: new CodexThreadReader(family.top, family.head), subs: new Map(), skipped: new Set() } };
 	}
 
 	/**
@@ -352,10 +366,14 @@ export class SessionStore extends Events {
 	 */
 	private async codexNeedsRebuild(r: CodexReader, family: CodexFamily): Promise<boolean> {
 		if (r.main.file.path !== family.top.path) return true;
-		for (const { file } of family.children) {
-			const reader = r.subs.get(CODEX_AGENT_PREFIX + file.id);
-			if (reader && reader.file.path !== file.path) return true;
+		const children = new Map(family.children.map((c) => [CODEX_AGENT_PREFIX + c.file.id, c.file]));
+		for (const [agentId, reader] of r.subs) {
+			const file = children.get(agentId);
+			// Gone (deleted), or moved to another file: its calls and agent must go, or be read again.
+			if (!file || reader.file.path !== file.path) return true;
 		}
+		// A thread left out as unreadable that has changed since: read it again.
+		for (const path of r.skipped) if (!(await this.isBadThread(path))) return true;
 		for (const reader of [r.main, ...r.subs.values()]) if (await reader.stale()) return true;
 		return false;
 	}
@@ -363,16 +381,22 @@ export class SessionStore extends Events {
 	private async readCodexSession(t: Tracked, r: CodexReader, family: CodexFamily): Promise<boolean> {
 		const model = t.model;
 		let changed = false;
-		if (await r.main.read((rec) => applyRecord(model, rec))) changed = true;
+		const skipMain = await this.isBadThread(family.top.path);
+		if (skipMain) r.skipped.add(family.top.path);
+		else if (await r.main.read((rec) => applyRecord(model, rec))) changed = true;
 		if (r.main.firstPrompt && !t.headScanned) {
 			model.firstPrompt = r.main.firstPrompt.slice(0, 200);
 			t.headScanned = true;
 			changed = true;
 		}
 		// Replay and recaps read these: a thread that can't be decoded is left out until its file changes.
-		const threads: CodexThread[] = r.main.bad ? [] : [{ agentId: MAIN_AGENT, path: family.top.path, zst: family.top.zst, cwd: family.head.cwd }];
+		const threads: CodexThread[] = r.main.bad || skipMain ? [] : [{ agentId: MAIN_AGENT, path: family.top.path, zst: family.top.zst, cwd: family.head.cwd }];
 		for (const { file, head } of family.children) {
 			const agentId = CODEX_AGENT_PREFIX + file.id;
+			if (!r.subs.has(agentId) && (await this.isBadThread(file.path))) {
+				r.skipped.add(file.path);
+				continue;
+			}
 			const parentId = head.parentId && head.parentId !== family.top.id ? CODEX_AGENT_PREFIX + head.parentId : MAIN_AGENT;
 			const thread: CodexThread = { agentId, path: file.path, zst: file.zst, cwd: head.cwd, born: head.born, type: head.role, name: head.task || head.nickname, parentId };
 			let reader = r.subs.get(agentId);
@@ -388,6 +412,31 @@ export class SessionStore extends Events {
 		model.codexThreads = threads;
 		if (changed) for (const a of model.agents.values()) linkSubagent(model, a);
 		return changed;
+	}
+
+	/** Whether a thread is one left out as unreadable, and unchanged since. */
+	private async isBadThread(path: string): Promise<boolean> {
+		const bad = this.codexBadThreads.get(path);
+		if (!bad) return false;
+		try {
+			const st = await fsp.stat(path);
+			if (`${st.mtimeMs}:${st.size}` === bad) return true;
+		} catch (e) {
+			if (!isMissing(e)) throw e;
+		}
+		this.codexBadThreads.delete(path);
+		return false;
+	}
+
+	/** Note the threads of a session found unreadable after records from them were applied; true if any. */
+	private foundBadThreads(r: CodexReader): boolean {
+		let found = false;
+		for (const reader of [r.main, ...r.subs.values()]) {
+			if (reader.badAfterApplying === undefined) continue;
+			this.codexBadThreads.set(reader.file.path, reader.badAfterApplying);
+			found = true;
+		}
+		return found;
 	}
 
 	/** Thread names from `session_index.jsonl`, re-read when it changes. */

@@ -566,16 +566,47 @@ function diffSides(d: unknown, unified: boolean): { del: string; add: string } {
 	return { del: del.join("\n"), add: add.join("\n") };
 }
 
-/** The files of an `apply_patch` input (`*** Add|Update|Delete File: x` blocks). */
+/**
+ * The files of an `apply_patch` input (`*** Add|Update|Delete File: x` blocks). A file renamed with
+ * `*** Move to: y` is reported at its destination, where it is now.
+ */
 function patchFiles(text: unknown): { type: string; file: string; del: string; add: string }[] {
 	const out: { type: string; file: string; body: string[] }[] = [];
 	let cur: (typeof out)[number] | undefined;
 	for (const l of String(text ?? "").split("\n")) {
 		const m = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(l);
+		const move = /^\*\*\* Move to: (.+)$/.exec(l);
 		if (m) out.push((cur = { type: m[1].toLowerCase(), file: m[2].trim(), body: [] }));
-		else if (cur && !/^\*\*\* (Begin Patch|End Patch|End of File|Move to:)/.test(l)) cur.body.push(l);
+		else if (move && cur) cur.file = move[1].trim();
+		else if (cur && !/^\*\*\* (Begin Patch|End Patch|End of File)/.test(l)) cur.body.push(l);
 	}
 	return out.map((x) => ({ type: x.type, file: x.file, ...diffSides(x.body.join("\n"), false) }));
+}
+
+/**
+ * A tool output as a Claude-style tool result: text, or text and image blocks when the output has
+ * images (MCP image parts, `{ type: "image", data, mimeType }`, and Codex's data-URL `input_image` parts).
+ */
+function resultContent(x: unknown): string | Rec[] {
+	if (typeof x === "string") return x;
+	if (!Array.isArray(x)) return "";
+	const blocks: Rec[] = [];
+	let images = false;
+	const image = (mediaType: string, data: string) => {
+		blocks.push({ type: "image", source: { type: "base64", media_type: mediaType, data } });
+		images = true;
+	};
+	for (const p of x as Rec[]) {
+		if (!p || typeof p !== "object") continue;
+		if (typeof p.text === "string") blocks.push({ type: "text", text: p.text });
+		else if (p.type === "image" && typeof p.data === "string") image(String(p.mimeType || p.mime_type || "image/png"), p.data);
+		else if (p.type === "input_image" || p.type === "image_url") {
+			const url = typeof p.image_url === "string" ? p.image_url : p.image_url?.url;
+			const m = /^data:([^;,]+);base64,([\s\S]*)$/.exec(typeof url === "string" ? url : "");
+			if (m) image(m[1], m[2]);
+		}
+	}
+	return images ? blocks : blocks.map((b) => b.text).join("\n");
 }
 
 const SHELL_CALLS = /^(shell|shell_command|exec_command|local_shell|unified_exec|container\.exec)$/;
@@ -599,8 +630,16 @@ export class CodexTranslator {
 	private open = new Map<string, string>();
 	/** apply_patch calls over several files: the extra ids their output answers too. */
 	private fanOut = new Map<string, number>();
-	/** The last turn start or end seen while priming. */
+	/** The last turn start or end, usage and model seen while priming. */
 	private primedTurn: Rec | undefined;
+	private primedUsage: Rec | undefined;
+	private primedModel: Rec | undefined;
+	/** `view_image` calls (current format) by id, with their paths, until their ImageView item comes. */
+	private rawImages = new Map<string, string>();
+	/** Their outputs, when one comes before the item. */
+	private rawImageOutputs = new Map<string, unknown>();
+	/** A `view_image` call's id → the key of the Read call made for its ImageView item, until its output comes. */
+	private imageAlias = new Map<string, string>();
 	private priming = false;
 
 	/**
@@ -627,7 +666,7 @@ export class CodexTranslator {
 	 */
 	prime(records: Iterable<unknown>): Rec[] {
 		this.priming = true;
-		this.primedTurn = undefined;
+		this.primedTurn = this.primedUsage = this.primedModel = undefined;
 		try {
 			for (const r of records) this.translate(r as Rec);
 		} finally {
@@ -635,9 +674,11 @@ export class CodexTranslator {
 		}
 		// Calls opened before the read part can't be shown: their outputs, if read, are ignored.
 		this.open.clear();
-		// Token counts are deduplicated from the first one actually applied.
-		this.lastTotal = undefined;
-		return this.primedTurn ? [this.primedTurn] : [];
+		this.imageAlias.clear();
+		// The latest usage is carried over, so a repeat of the same count in the tail stays deduplicated.
+		// (Read through a cast: the assignments above narrow these to undefined, but translate() sets them.)
+		const kept = [this.primedModel, this.primedUsage, this.primedTurn] as (Rec | undefined)[];
+		return kept.filter((r): r is Rec => !!r);
 	}
 
 	/** A file path as an absolute one: file URLs converted, relative paths resolved against the thread's folder. */
@@ -671,16 +712,18 @@ export class CodexTranslator {
 		const user = (content: unknown, ms = t) => out.push({ type: "user", ...base(ms), message: { role: "user", content } });
 		const assistant = (content: Rec[], stop: string | null, ms = t, usage?: Rec) => {
 			this.stop = stop;
-			out.push({
+			const rec = {
 				type: "assistant",
 				...base(ms),
 				message: { id: `codex-${this.n++}`, role: "assistant", model: this.model, content, stop_reason: stop, ...(usage ? { usage } : {}) },
-			});
+			};
+			out.push(rec);
+			if (this.priming && usage) this.primedUsage = rec;
 		};
 		/** Answer a call (by its key, see `key`). */
-		const answer = (key: string, text: unknown, isError: boolean) => {
+		const answer = (key: string, content: unknown, isError: boolean) => {
 			if (!this.open.delete(key)) return;
-			user([{ type: "tool_result", tool_use_id: key, content: String(text ?? "").trimEnd(), is_error: isError }]);
+			user([{ type: "tool_result", tool_use_id: key, content: Array.isArray(content) ? content : String(content ?? "").trimEnd(), is_error: isError }]);
 		};
 		const result = (id: string, text: unknown, isError: boolean) => answer(this.key(id), text, isError);
 		/** Close calls still open: a question answered in a typed reply, or everything when a turn ends. */
@@ -711,7 +754,13 @@ export class CodexTranslator {
 		};
 
 		if (r.type === "turn_context") {
-			if (typeof p.model === "string") this.model = p.model;
+			if (typeof p.model === "string" && p.model) {
+				this.model = p.model;
+				// Shown at once, not only with the next answer or call.
+				const rec = { type: "model", ...base(), model: p.model };
+				out.push(rec);
+				if (this.priming) this.primedModel = rec;
+			}
 			return this.priming ? [] : out;
 		}
 
@@ -751,7 +800,7 @@ export class CodexTranslator {
 					break;
 				}
 				case "item_completed":
-					if (p.item && typeof p.item === "object") this.item(p.item, p, { typed, say, call, result });
+					if (p.item && typeof p.item === "object") this.item(p.item, p, { typed, say, call, result, answer });
 					break;
 			}
 			return this.priming ? [] : out;
@@ -773,6 +822,11 @@ export class CodexTranslator {
 				}
 			}
 			const name = String(p.name || (p.type === "local_shell_call" ? "shell" : ""));
+			if (this.items && name === "view_image") {
+				// Its ImageView item comes with the path only; the image is in this call's output.
+				if (!this.priming) this.rawImages.set(id, String(this.abs(a.path) ?? ""));
+				return [];
+			}
 			// Questions and plans have no item of their own, so they're read raw in both generations.
 			if (this.items && !RAW_ALWAYS.test(name)) return [];
 			if (/^request_user_input/.test(name)) {
@@ -798,6 +852,17 @@ export class CodexTranslator {
 			return this.priming ? [] : out;
 		}
 		if ((p.type === "function_call_output" || p.type === "custom_tool_call_output" || p.type === "local_shell_call_output") && id) {
+			// The image of a `view_image` call, for its ImageView item's Read call (or kept until the item comes).
+			const alias = this.imageAlias.get(id);
+			if (alias) {
+				this.imageAlias.delete(id);
+				answer(alias, resultContent(p.output), false);
+				return this.priming ? [] : out;
+			}
+			if (this.rawImages.has(id)) {
+				this.rawImageOutputs.set(id, p.output);
+				return [];
+			}
 			// Only calls emitted here take an output (in the current format, the item already carried it).
 			if (!this.open.has(this.key(id))) return [];
 			let text: unknown = p.output;
@@ -816,7 +881,7 @@ export class CodexTranslator {
 				err = (text as Rec).success === false;
 				text = (text as Rec).content ?? "";
 			}
-			result(id, partsText(text), err);
+			result(id, resultContent(text), err);
 			for (let i = 1; i < (this.fanOut.get(id) ?? 0); i++) result(`${id}:${i}`, "", err);
 			return this.priming ? [] : out;
 		}
@@ -835,7 +900,8 @@ export class CodexTranslator {
 			typed: (text: unknown) => void;
 			say: (text: unknown, final: boolean) => void;
 			call: (id: string, name: string, input: Rec, at?: number) => void;
-			result: (id: string, text: unknown, isError: boolean) => void;
+			result: (id: string, content: unknown, isError: boolean) => void;
+			answer: (key: string, content: unknown, isError: boolean) => void;
 		},
 	) {
 		this.items = true;
@@ -869,12 +935,22 @@ export class CodexTranslator {
 			}
 			case "McpToolCall":
 				f.call(id, `mcp__${it.server || "mcp"}__${it.tool || "tool"}`, it.arguments && typeof it.arguments === "object" ? it.arguments : {}, at);
-				f.result(id, partsText(it.result?.content), it.status === "failed" || !!it.result?.isError);
+				f.result(id, resultContent(it.result?.content), it.status === "failed" || !!it.result?.isError);
 				return;
-			case "ImageView":
-				f.call(id, "Read", { file_path: this.abs(it.path) }, at);
-				f.result(id, "", false);
+			case "ImageView": {
+				const path = String(this.abs(it.path) ?? "");
+				f.call(id, "Read", { file_path: path }, at);
+				// The image comes in the output of the `view_image` call for the same path: wait for it.
+				const same = (a: string) => (WINDOWS_PATH.test(a) ? a.toLowerCase() === path.toLowerCase() : a === path);
+				const raw = [...this.rawImages].find(([, p]) => same(p))?.[0];
+				if (raw === undefined) return f.result(id, "", false);
+				this.rawImages.delete(raw);
+				if (this.rawImageOutputs.has(raw)) {
+					f.answer(this.key(id), resultContent(this.rawImageOutputs.get(raw)), false);
+					this.rawImageOutputs.delete(raw);
+				} else this.imageAlias.set(raw, this.key(id));
 				return;
+			}
 			case "Extension": {
 				const kind = String(it.kind || "");
 				if (kind.startsWith("image_gen.")) {
@@ -912,6 +988,21 @@ export function codexFirstPrompt(lines: Iterable<string>): string | undefined {
 	return undefined;
 }
 
+/** How many of the last bytes read are remembered, to notice a rewritten file. */
+const MARK_BYTES = 256;
+
+/** `length` bytes of a file from `at` (fewer at its end). */
+async function readBytes(path: string, at: number, length: number): Promise<Buffer> {
+	const fh = await fsp.open(path, "r");
+	try {
+		const buf = Buffer.alloc(length);
+		const { bytesRead } = await fh.read(buf, 0, length, at);
+		return buf.subarray(0, bytesRead);
+	} finally {
+		await fh.close();
+	}
+}
+
 /** How much of a long thread, before the part that is read, is looked at for the state it leaves. */
 export const PRIME_BYTES = 2 * 1024 * 1024;
 /** How much of a long thread's start is looked at for its first prompt. */
@@ -934,6 +1025,12 @@ export class CodexThreadReader {
 	bad = false;
 	/** A read stopped partway after applying records: only rebuilding the session reads it right. */
 	private broken = false;
+	/** The compressed file was found bad after records from it were applied: its signature then. */
+	badAfterApplying: string | undefined;
+	/** The last bytes read from a plain file, where they were, and the file's id: to notice a rewrite. */
+	private mark: { at: number; bytes: Buffer; ino: number } | undefined;
+	/** The plain file's signature when the mark was last checked. */
+	private markChecked = "";
 	/** The first prompt, from the head of a long thread (once read). */
 	firstPrompt: string | undefined;
 	private headRead = false;
@@ -962,9 +1059,24 @@ export class CodexThreadReader {
 	async stale(): Promise<boolean> {
 		if (this.broken) return true;
 		if (this.tail) {
-			// Truncated or replaced: the tail would start over and repeat what was read.
-			const sig = await this.sig();
-			return sig !== undefined && this.tail.size > 0 && Number(sig.split(":")[1]) < this.tail.size;
+			// Truncated, replaced or rewritten: reading on would repeat what was read, or start mid-file.
+			let st;
+			try {
+				st = await fsp.stat(this.file.path);
+			} catch (e) {
+				if (isMissing(e)) return false;
+				throw e;
+			}
+			if (this.tail.size > 0 && st.size < this.tail.size) return true;
+			const mark = this.mark;
+			if (!mark) return false;
+			if (mark.ino && st.ino && st.ino !== mark.ino) return true; // another file now
+			// Appending leaves the bytes already read as they were: check them (once per change).
+			const sig = `${st.mtimeMs}:${st.size}`;
+			if (sig === this.markChecked) return false;
+			const now = await readBytes(this.file.path, mark.at, mark.bytes.length);
+			this.markChecked = sig;
+			return !now.equals(mark.bytes);
 		}
 		if (!this.zstSig) return false;
 		const sig = await this.sig();
@@ -998,7 +1110,22 @@ export class CodexThreadReader {
 		const raw = this.pending;
 		this.pending = undefined;
 		for (const r of raw) for (const rec of this.translator.translate(r as Rec)) apply(rec), n++;
+		await this.remember(tail);
 		return n;
+	}
+
+	/** Remember the last bytes read and the file's id, to tell an append from a rewrite later (see `stale`). */
+	private async remember(tail: JsonlTail): Promise<void> {
+		// Nothing read since the mark was taken.
+		if (this.mark && tail.size === this.mark.at + this.mark.bytes.length) return;
+		try {
+			const st = await fsp.stat(this.file.path);
+			const at = Math.max(0, tail.size - MARK_BYTES);
+			this.mark = { at, bytes: await readBytes(this.file.path, at, tail.size - at), ino: Number(st.ino) || 0 };
+			this.markChecked = "";
+		} catch (e) {
+			if (!isMissing(e)) throw e;
+		}
 	}
 
 	private async readZst(apply: (rec: Rec) => void): Promise<number> {
@@ -1022,8 +1149,10 @@ export class CodexThreadReader {
 				if (n > 0) this.broken = true;
 				throw e;
 			}
-			// Bad data in this thread only: what came before it stays, the rest is skipped until the file changes.
+			// Bad data in this thread only, skipped until the file changes. If records from it were applied
+			// already (a question left open, say), the session has to be rebuilt without it.
 			this.bad = true;
+			if (n > 0) this.badAfterApplying = sig;
 		}
 		this.zstSig = sig;
 		return n;

@@ -8,13 +8,11 @@ import { CodexThreadReader, CodexTooLarge, CodexTranslator, FULL_SCAN_MS, Rollou
 import { ReplayTooLarge, loadCodexSource } from "../src/data/replay";
 import { agentName } from "../src/ui/Notifier";
 import { boardTitle } from "../src/ui/StatusBar";
-import { INITIAL_TAIL_BYTES } from "../src/data/transcript";
-import { applyRecord, newSession } from "../src/data/transcript";
+import { INITIAL_TAIL_BYTES, applyRecord, newSession } from "../src/data/transcript";
 import { classify } from "../src/data/state";
 import { contextUsage } from "../src/data/models";
 import { SessionStore } from "../src/data/store";
 import { ReplayPlayer, buildTimeline, loadSessionSource } from "../src/data/replay";
-import { newSession as freshSession } from "../src/data/transcript";
 import { collectRecap } from "../src/recap/buildRecap";
 import { SessionModel } from "../src/data/types";
 
@@ -214,14 +212,61 @@ describe("Codex: translating a thread", () => {
 		expect(classify(m, T0 + 120_000)).toBe("working");
 	});
 
-	it("starts token deduplication afresh after priming, so a repeated total in the tail still counts", () => {
+	it("carries the model and the latest usage over from priming, and still counts a repeat once", () => {
 		const usage = ev(1, { type: "token_count", info: { last_token_usage: { input_tokens: 10, output_tokens: 5 }, total_token_usage: { total_tokens: 15 }, model_context_window: 1000 } });
 		const tr = new CodexTranslator("/v");
-		tr.prime([usage]);
-		const m = freshSession("s", "f", "d");
+		const m = newSession("s", "f", "d");
+		for (const r of tr.prime([{ timestamp: at(0), type: "turn_context", payload: { model: "gpt-6-luna" } }, ev(0, { type: "task_started" }), usage])) applyRecord(m, r);
+		const lead = m.agents.get("main")!;
+		expect([m.model, lead.contextWindow, lead.contextTokens, lead.outputTokens, lead.turnOpen]).toEqual(["gpt-6-luna", 1000, 10, 5, true]);
+		// The same count again in the tail (only the rate limits moved): not counted twice.
 		for (const r of tr.translate({ ...usage, timestamp: at(2) })) applyRecord(m, r);
-		expect(m.agents.get("main")!.contextWindow).toBe(1000);
-		expect(m.agents.get("main")!.contextTokens).toBe(10);
+		expect(lead.outputTokens).toBe(5);
+	});
+
+	it("shows the model as soon as a turn's context names it", () => {
+		const m = model([{ timestamp: at(0), type: "turn_context", payload: { model: "gpt-6-luna" } }, ev(0, { type: "task_started" })]);
+		expect(m.model).toBe("gpt-6-luna");
+		expect(m.agents.get("main")!.model).toBe("gpt-6-luna");
+		expect(m.lastRole).toBeUndefined();
+	});
+
+	it("reports a renamed file at its destination", () => {
+		const m = model([
+			raw(1, { type: "custom_tool_call", call_id: "mv", name: "apply_patch", input: "*** Begin Patch\n*** Update File: old.md\n*** Move to: new.md\n@@\n-a\n+b\n*** End Patch" }),
+			raw(2, { type: "custom_tool_call_output", call_id: "mv", output: "Done!" }),
+		]);
+		expect(m.tools.get("mv")!.input).toMatchObject({ file_path: "C:\\vault\\new.md", old_string: "a", new_string: "b" });
+	});
+
+	it("keeps images that MCP tools return", () => {
+		const m = model([
+			item(1, { type: "McpToolCall", id: "s1", server: "browser", tool: "screenshot", arguments: {}, status: "completed", result: { content: [{ type: "text", text: "shot" }, { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }] } }),
+		]);
+		const c = m.tools.get("s1")!;
+		expect(c.result).toContain("shot");
+		expect(c.image).toEqual({ mediaType: "image/png", data: "iVBORw0KGgo=" });
+	});
+
+	it("shows the image an ImageView item looked at, from its view_image call's output", () => {
+		const img = [{ type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgo=" }];
+		// The order seen in real sessions: raw call, item, raw output.
+		const m = model([
+			item(0, { type: "UserMessage", id: "u", content: "look" }),
+			raw(1, { type: "function_call", call_id: "v1", name: "view_image", arguments: JSON.stringify({ path: "C:\\vault\\pic.png" }) }),
+			item(2, { type: "ImageView", id: "iv1", path: "C:\\vault\\pic.png" }),
+			raw(3, { type: "function_call_output", call_id: "v1", output: img }),
+		]);
+		expect(m.tools.get("iv1")).toMatchObject({ name: "Read", input: { file_path: "C:\\vault\\pic.png" }, image: { mediaType: "image/png", data: "iVBORw0KGgo=" } });
+		expect(m.tools.get("iv1")!.end).toBe(T0 + 3000);
+		// The output first, then the item.
+		const n = model([
+			item(0, { type: "UserMessage", id: "u", content: "look" }),
+			raw(1, { type: "function_call", call_id: "v2", name: "view_image", arguments: JSON.stringify({ path: "pic.png" }) }),
+			raw(2, { type: "function_call_output", call_id: "v2", output: img }),
+			item(3, { type: "ImageView", id: "iv2", path: "C:\\vault\\pic.png" }),
+		]);
+		expect(n.tools.get("iv2")!.image).toEqual({ mediaType: "image/png", data: "iVBORw0KGgo=" });
 	});
 
 	it("does not ask again for a question already answered when the next turn is interrupted", () => {
@@ -519,6 +564,78 @@ describe("Codex: sessions in the store", () => {
 		expect(got.filter((r) => r.type === "user").map((r) => (r.message as { content: unknown }).content)).toEqual(["Late prompt"]);
 	});
 
+	it("rebuilds a session without an archive found corrupt after some of it was applied", async () => {
+		const { home, vault, day } = codexHome();
+		const plain = join(day, `rollout-2026-12-19T10-01-00-${ID(2)}.jsonl`);
+		rmSync(plain);
+		// The sub-agent asked a question, then the archive breaks off.
+		const body = jsonl([
+			meta(vault, { timestamp: at(3), source: { subagent: { thread_spawn: { parent_thread_id: ID(1), agent_role: "explorer", agent_path: "root/list-notes" } } } }),
+			raw(4, { type: "function_call", call_id: "q9", name: "request_user_input", arguments: JSON.stringify({ questions: [{ question: "Which?" }] }) }),
+		]);
+		// The question's line is whole; the archive breaks off in the next one.
+		writeFileSync(plain + ".zst", zlib.zstdCompressSync(Buffer.from(body + '{"timestamp":"2026')));
+		const s = store(home, vault);
+		await s.poll();
+		const m = s.get(ID(1))!.model;
+		expect(m.agents.has(`codex-${ID(2)}`)).toBe(false);
+		expect([...m.tools.keys()].some((k) => k.includes("q9"))).toBe(false);
+		expect(s.get(ID(1))!.state).not.toBe("needs-you");
+		// Fixed later: read again.
+		writeFileSync(plain + ".zst", zlib.zstdCompressSync(Buffer.from(body)));
+		await s.poll();
+		expect(s.get(ID(1))!.model.agents.has(`codex-${ID(2)}`)).toBe(true);
+	});
+
+	it("drops a sub-agent whose thread was deleted", async () => {
+		const { home, vault, day } = codexHome();
+		const s = store(home, vault);
+		await s.poll();
+		expect(s.get(ID(1))!.model.agents.has(`codex-${ID(2)}`)).toBe(true);
+		rmSync(join(day, `rollout-2026-12-19T10-01-00-${ID(2)}.jsonl`));
+		await s.poll();
+		const m = s.get(ID(1))!.model;
+		expect(m.agents.has(`codex-${ID(2)}`)).toBe(false);
+		expect([...m.tools.values()].some((c) => c.agentId === `codex-${ID(2)}`)).toBe(false);
+	});
+
+	it("notices a thread rewritten in place, even when it didn't shrink", async () => {
+		const { home, vault, day } = codexHome();
+		const s = store(home, vault);
+		await s.poll();
+		const f = join(day, `rollout-2026-12-19T10-03-30-${ID(5)}.jsonl`);
+		writeFileSync(f, jsonl([meta(vault), item(1, { type: "UserMessage", id: "a", content: [{ type: "text", text: "First version" }] })]));
+		await s.poll();
+		expect(s.get(ID(5))!.model.firstPrompt).toBe("First version");
+		// Rewritten with other content, longer than before.
+		writeFileSync(f, jsonl([meta(vault), item(1, { type: "UserMessage", id: "b", content: [{ type: "text", text: "Second version, longer" }] })]));
+		await s.poll();
+		const prompts = s.get(ID(5))!.model.events.filter((e) => e.kind === "prompt").map((e) => e.text);
+		expect(prompts).toEqual(["Second version, longer"]);
+	});
+
+	it("replays a Codex session with no readable threads as empty, not as a Claude transcript", async () => {
+		const m = newSession("x", join(root, "binary.jsonl.zst"), root);
+		m.provider = "codex";
+		writeFileSync(m.file, Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0, 1, 2]));
+		const src = await loadSessionSource(m);
+		expect(src).toEqual({ main: [], subs: [], bytes: 0 });
+	});
+
+	it("prunes a sub-agent's calls whose events were evicted while pending, once they complete", () => {
+		const m = model([]);
+		m.agents.set("codex-s", { ...m.agents.get("main")!, id: "codex-s", isMain: false, name: "s" });
+		// The lead's newer events fill the list first.
+		const lead = new CodexTranslator("/v");
+		for (let i = 0; i < 700; i++) for (const r of lead.translate(item(100 + i, { type: "AgentMessage", id: `a${i}`, content: [{ type: "text", text: `n${i}` }] }))) applyRecord(m, r);
+		// Then the sub-agent's older call (evicted on arrival), and its result.
+		const sub = new CodexTranslator("/v", undefined, "codex-s");
+		for (const r of sub.translate(raw(1, { type: "function_call", call_id: "k", name: "shell", arguments: JSON.stringify({ command: ["ls"] }) }))) applyRecord(m, r, "codex-s");
+		expect(m.tools.has("codex-s/k")).toBe(true); // pending: kept
+		for (const r of sub.translate(raw(2, { type: "function_call_output", call_id: "k", output: "x" }))) applyRecord(m, r, "codex-s");
+		expect(m.tools.has("codex-s/k")).toBe(false);
+	});
+
 	it("reads no Codex sessions when they are turned off", async () => {
 		const { home, vault } = codexHome();
 		const s = store(home, vault, false);
@@ -657,5 +774,16 @@ describe("Codex: reading files", () => {
 		expect(agentName(v("codex"))).toBe("Codex");
 		expect(boardTitle({ codexEnabled: false } as never)).toBe("Claude sessions");
 		expect(boardTitle({ codexEnabled: true } as never)).toBe("Agent sessions");
+	});
+	it("counts a plain thread by what was read, if it grew after the size check", async () => {
+		const f = join(root, "rollout-x-0199aaaa-0000-7000-8000-0000000000e1.jsonl");
+		writeFileSync(f, JSON.stringify(item(1, { type: "UserMessage", id: "u", content: "x" })) + "\n");
+		const real = fsp.readFile.bind(fsp);
+		// The thread grows between the stat and the read.
+		vi.spyOn(fsp, "readFile").mockImplementation((async (p: string, ...a: unknown[]) => {
+			const text = (await (real as (...x: unknown[]) => Promise<string>)(p, ...a)) as string;
+			return String(p) === f ? text + JSON.stringify(item(2, { type: "AgentMessage", id: "a", content: "y".repeat(5000) })) + "\n" : text;
+		}) as typeof fsp.readFile);
+		await expect(loadCodexSource([{ agentId: "main", path: f, zst: false }], 1000)).rejects.toBeInstanceOf(ReplayTooLarge);
 	});
 });

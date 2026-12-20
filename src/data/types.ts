@@ -140,6 +140,8 @@ export interface SessionModel {
 	id: string;
 	/** Claude Code when unset. */
 	provider?: Provider;
+	/** Calls kept although their events were evicted (they were pending): pruned once they complete. */
+	evictedToolIds?: Set<string>;
 	/** Codex sessions: the files of the session's threads, the main one first (for replay and recaps). */
 	codexThreads?: CodexThread[];
 	file: string;
