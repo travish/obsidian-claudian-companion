@@ -370,8 +370,8 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 		case "turn":
 			// A turn opening or closing (Codex records, translated in data/codex.ts). A sub-agent thread
 			// whose turn is over has finished, until it is given another.
-			if (isMain) model.turnOpen = rec.open === true;
-			else agent.finished = rec.open !== true;
+			agent.turnOpen = rec.open === true;
+			if (!isMain) agent.finished = !agent.turnOpen;
 			touch(model, agent, ts(rec));
 			return;
 		case "cost-state":

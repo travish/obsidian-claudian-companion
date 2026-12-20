@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { promises as fsp, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import * as zlib from "zlib";
 
-import { CodexTranslator, inVaultFolder, listRollouts, parseHead, typedText } from "../src/data/codex";
+import { CodexThreadReader, CodexTranslator, FULL_SCAN_MS, RolloutIndex, inVaultFolder, listRollouts, parseHead, readLines, typedText } from "../src/data/codex";
+import { INITIAL_TAIL_BYTES } from "../src/data/transcript";
 import { applyRecord, newSession } from "../src/data/transcript";
 import { classify } from "../src/data/state";
 import { contextUsage } from "../src/data/models";
@@ -57,25 +58,26 @@ describe("Codex: translating a thread", () => {
 		]);
 		expect(calls[0].input).toEqual({ command: "ls notes" });
 		expect(calls[0].start).toBe(T0 + 5000);
-		expect(calls[2].input).toMatchObject({ file_path: "notes/a.md", old_string: "old line", new_string: "new line" });
-		expect(calls[3].input).toMatchObject({ file_path: "notes/c.md", content: "hello\n" });
+		// Relative paths are resolved against the thread's folder, so the call can open them.
+		expect(calls[2].input).toMatchObject({ file_path: "C:\\vault\\notes\\a.md", old_string: "old line", new_string: "new line" });
+		expect(calls[3].input).toMatchObject({ file_path: "C:\\vault\\notes\\c.md", content: "hello\n" });
 		expect(m.lastSay).toBe("Done: tidied a.md and added c.md.");
 		const lead = m.agents.get("main")!;
 		expect(lead.contextTokens).toBe(50_000);
 		expect(lead.outputTokens).toBe(800);
 		expect(contextUsage(lead.contextTokens, lead.model, undefined, lead.contextWindow)?.window).toBe(272_000);
 		expect(m.cwd).toBe("C:\\vault");
-		expect(m.turnOpen).toBe(false);
+		expect(m.agents.get("main")!.turnOpen).toBe(false);
 		expect(classify(m, T0 + 30_000)).toBe("waiting");
 	});
 
 	it("counts a session as working while a turn is open, even through a long silent command", () => {
 		const m = model(current.slice(0, 5));
-		expect(m.turnOpen).toBe(true);
+		expect(m.agents.get("main")!.turnOpen).toBe(true);
 		// Codex writes a command only once it's done: two minutes in, nothing new, still its turn.
 		expect(classify(m, T0 + 120_000)).toBe("working");
 		for (const r of new CodexTranslator().translate(ev(130, { type: "turn_aborted" }))) applyRecord(m, r);
-		expect(m.turnOpen).toBe(false);
+		expect(m.agents.get("main")!.turnOpen).toBe(false);
 		expect(classify(m, T0 + 140_000)).not.toBe("working");
 	});
 
@@ -99,8 +101,8 @@ describe("Codex: translating a thread", () => {
 			["TodoWrite", true, false],
 		]);
 		expect(calls[0].input).toEqual({ command: "grep -r x" });
-		expect(calls[1].input).toMatchObject({ file_path: "a.md", old_string: "[[old]]", new_string: "[[new]]" });
-		expect(calls[2].input).toMatchObject({ file_path: "b.md", content: "fresh" });
+		expect(calls[1].input).toMatchObject({ file_path: "C:\\vault\\a.md", old_string: "[[old]]", new_string: "[[new]]" });
+		expect(calls[2].input).toMatchObject({ file_path: "C:\\vault\\b.md", content: "fresh" });
 		expect(calls[3].input).toEqual({ todos: [{ content: "Find it", status: "completed" }, { content: "Fix it", status: "in_progress" }] });
 		expect(m.lastSay).toBe("Fixed it.");
 	});
@@ -136,6 +138,78 @@ describe("Codex: translating a thread", () => {
 		]);
 	});
 
+	it("keeps diff lines that look like file headers once a hunk has started", () => {
+		const unified = model([
+			item(1, {
+				type: "FileChange", id: "d1", status: "completed",
+				changes: { "/v/q.sql": { type: "update", unified_diff: "--- a/q.sql\n+++ b/q.sql\n@@ -1,2 +1,2 @@\n--- old comment\n-select 1;\n+++ banner\n+select 2;\n" } },
+			}),
+		]);
+		expect(unified.tools.get("d1")!.input).toMatchObject({ old_string: "-- old comment\nselect 1;", new_string: "++ banner\nselect 2;" });
+		// An apply_patch body (the earlier format) has no file headers at all.
+		const patch = model([
+			raw(2, { type: "custom_tool_call", call_id: "d2", name: "apply_patch", input: "*** Begin Patch\n*** Update File: /v/r.sql\n--- gone\n+++ added\n*** End of File\n*** End Patch" }),
+			raw(3, { type: "custom_tool_call_output", call_id: "d2", output: "Done!" }),
+		]);
+		expect(patch.tools.get("d2")!.input).toMatchObject({ old_string: "-- gone", new_string: "++ added" });
+	});
+
+	it("shows only a shell's script, and other programs' commands whole", () => {
+		const m = model([
+			item(1, { type: "CommandExecution", id: "g1", command: ["git", "-c", "core.quotepath=false", "status"], aggregated_output: "", exit_code: 0, status: "completed" }),
+			item(2, { type: "CommandExecution", id: "g2", command: ["python", "-c", "print(1)"], aggregated_output: "1", exit_code: 0, status: "completed" }),
+		]);
+		expect([...m.tools.values()].map((c) => c.input.command)).toEqual(["git -c core.quotepath=false status", "python -c print(1)"]);
+	});
+
+	it("closes a question left open when its turn is interrupted", () => {
+		const m = model([
+			ev(0, { type: "task_started" }),
+			raw(1, { type: "function_call", call_id: "q1", name: "request_user_input", arguments: JSON.stringify({ questions: [{ question: "Which?" }] }) }),
+			ev(5, { type: "turn_aborted" }),
+			ev(10, { type: "task_started" }),
+			item(11, { type: "UserMessage", id: "u2", content: [{ type: "text", text: "Never mind, do this" }] }),
+		]);
+		const q = m.tools.get("q1")!;
+		expect(q.end).toBeDefined();
+		expect(q.isError).toBe(true);
+		expect(classify(m, T0 + 12_000)).not.toBe("needs-you");
+	});
+
+	it("closes a question answered by what the person types next", () => {
+		const m = model([
+			ev(0, { type: "task_started" }),
+			item(1, { type: "UserMessage", id: "u1", content: [{ type: "text", text: "Pick a folder" }] }),
+			raw(2, { type: "function_call", call_id: "q1", name: "request_user_input", arguments: JSON.stringify({ questions: [{ question: "Which?" }] }) }),
+			item(9, { type: "UserMessage", id: "u2", content: [{ type: "text", text: "<send_user_message_question_reply>the second</send_user_message_question_reply>" }] }),
+		]);
+		const q = m.tools.get("q1")!;
+		expect(q.end).toBe(T0 + 9000);
+		expect(q.isError).toBe(false);
+		expect(classify(m, T0 + 10_000)).not.toBe("needs-you");
+	});
+
+	it("keeps plans in the current format, where no item reports them", () => {
+		const m = model([
+			item(1, { type: "UserMessage", id: "u1", content: [{ type: "text", text: "Plan it" }] }),
+			raw(2, { type: "function_call", call_id: "p1", name: "update_plan", arguments: JSON.stringify({ plan: [{ step: "One", status: "in_progress" }] }) }),
+			raw(2, { type: "function_call_output", call_id: "p1", output: "Plan updated" }),
+		]);
+		const plan = m.tools.get("p1")!;
+		expect(plan.name).toBe("TodoWrite");
+		expect(plan.input).toEqual({ todos: [{ content: "One", status: "in_progress" }] });
+		expect(plan.end).toBeDefined();
+	});
+
+	it("counts the session as working while a sub-agent's turn is open after the lead's ended", () => {
+		const m = model([ev(0, { type: "task_started" }), ev(5, { type: "task_complete" })]);
+		m.agents.set("codex-x", { ...m.agents.get("main")!, id: "codex-x", isMain: false, name: "w", turnOpen: false });
+		const tr = new CodexTranslator("/v");
+		for (const r of tr.translate(ev(6, { type: "task_started" }))) applyRecord(m, r, "codex-x");
+		expect(m.agents.get("codex-x")!.turnOpen).toBe(true);
+		expect(classify(m, T0 + 120_000)).toBe("working");
+	});
+
 	it("leaves out what Codex wraps around a typed prompt", () => {
 		expect(typedText("# Files mentioned by the user:\n- x.md\n## My request for Codex:\nDo it")).toBe("Do it");
 		expect(typedText("<send_user_message_question_reply>yes</send_user_message_question_reply>")).toBe("yes");
@@ -153,8 +227,8 @@ describe("Codex: threads and folders", () => {
 				}),
 			),
 		);
-		expect(head).toEqual({ cwd: "/v", child: true, parentId: "aaaa", born: T0 + 30_000, nickname: "Ada", role: "explorer", task: "find-links" });
-		expect(parseHead(JSON.stringify(meta("/v")))).toEqual({ cwd: "/v", child: false });
+		expect(head).toEqual({ cwd: "/v", child: true, parentId: "aaaa", started: T0 + 30_000, born: T0 + 30_000, nickname: "Ada", role: "explorer", task: "find-links" });
+		expect(parseHead(JSON.stringify(meta("/v")))).toEqual({ cwd: "/v", child: false, started: T0 });
 		expect(parseHead("{ not json")).toBeUndefined();
 	});
 
@@ -164,6 +238,9 @@ describe("Codex: threads and folders", () => {
 		expect(inVaultFolder("C:\\vault2", "C:\\vault")).toBe(false);
 		expect(inVaultFolder("/home/me/Vault", "/home/me/vault")).toBe(false);
 		expect(inVaultFolder(undefined, "/v")).toBe(false);
+		// UNC shares, written with backslashes, are Windows paths too.
+		expect(inVaultFolder("\\\\SERVER\\share\\vault\\notes", "\\\\server\\share\\Vault")).toBe(true);
+		expect(inVaultFolder("\\\\server\\share\\vault2", "\\\\server\\share\\vault")).toBe(false);
 	});
 });
 
@@ -175,11 +252,13 @@ describe("Codex: sessions in the store", () => {
 	afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 	const ID = (n: number) => `0199aaaa-0000-7000-8000-00000000000${n}`;
+	/** Today's folder (threads are filed by the day they start). */
+	const dayDir = (home: string, d = new Date()) => join(home, "sessions", String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0"));
 	const jsonl = (recs: unknown[]) => recs.map((r) => JSON.stringify(r)).join("\n") + "\n";
 
 	function codexHome() {
 		const home = join(root, "codex");
-		const day = join(home, "sessions", "2026", "12", "19");
+		const day = dayDir(home);
 		mkdirSync(day, { recursive: true });
 		const vault = join(root, "vault");
 		// In the vault, with a sub-agent; one elsewhere; a compressed one in the vault.
@@ -203,7 +282,7 @@ describe("Codex: sessions in the store", () => {
 		const now = new Date();
 		for (const n of [1, 2, 3]) utimesSync(join(day, `rollout-2026-12-19T10-0${n - 1}-00-${ID(n)}.jsonl`), now, now);
 		utimesSync(join(day, `rollout-2026-12-19T10-03-00-${ID(4)}.jsonl.zst`), now, now);
-		return { home, vault };
+		return { home, vault, day };
 	}
 
 	const store = (home: string, vault: string, codex = true) =>
@@ -229,6 +308,88 @@ describe("Codex: sessions in the store", () => {
 		expect(s.get(ID(4))!.model.firstPrompt).toBe("From the archive");
 	});
 
+	it("keeps going when an archive is corrupt: that thread is skipped, other sessions still load", async () => {
+		const { home, vault, day } = codexHome();
+		writeFileSync(join(day, `rollout-2026-12-19T11-00-00-${ID(5)}.jsonl.zst`), Buffer.from("not zstd at all"));
+		// A cut-off archive: its first line decodes, the rest doesn't.
+		const big = jsonl([meta(vault), ...Array.from({ length: 4000 }, (_, i) => item(1, { type: "AgentMessage", id: `m${i}`, content: [{ type: "text", text: `line ${i} ${"x".repeat(i % 97)}` }] }))]);
+		const whole = zlib.zstdCompressSync(Buffer.from(big));
+		writeFileSync(join(day, `rollout-2026-12-19T11-01-00-${ID(6)}.jsonl.zst`), whole.subarray(0, Math.floor(whole.length / 2)));
+		const s = store(home, vault);
+		await s.poll();
+		expect(s.lastError).toBeUndefined();
+		expect(s.get(ID(1))?.model.title).toBe("Tidy notes");
+		expect(s.get(ID(5))).toBeUndefined();
+	});
+
+	it("includes a session's older sub-agent threads, however long ago they went quiet", async () => {
+		const { home, vault, day } = codexHome();
+		// The session started three days ago and is active now; its sub-agent went quiet two days ago.
+		const started = new Date(Date.now() - 3 * 86_400_000).toISOString();
+		const parent = join(day, `rollout-2026-12-19T10-00-00-${ID(1)}.jsonl`);
+		writeFileSync(parent, jsonl([{ ...meta(vault), timestamp: started, payload: { ...meta(vault).payload, timestamp: started } }, ...current]));
+		const quiet = new Date(Date.now() - 2 * 86_400_000);
+		const child = join(day, `rollout-2026-12-19T10-01-00-${ID(2)}.jsonl`);
+		utimesSync(child, quiet, quiet);
+		const s = store(home, vault);
+		await s.poll();
+		const m = s.get(ID(1))!.model;
+		expect(m.agents.has(`codex-${ID(2)}`)).toBe(true);
+		expect(m.codexThreads?.map((t) => t.agentId)).toEqual(["main", `codex-${ID(2)}`]);
+	});
+
+	it("rebuilds a session when a thread is replaced, without repeating what was shown", async () => {
+		const { home, vault, day } = codexHome();
+		const s = store(home, vault);
+		await s.poll();
+		const prompts = () => s.get(ID(4))!.model.events.filter((e) => e.kind === "prompt").map((e) => e.text);
+		expect(prompts()).toEqual(["From the archive"]);
+		// The archive is rewritten with more in it (the thread was opened again, then archived again).
+		writeFileSync(
+			join(day, `rollout-2026-12-19T10-03-00-${ID(4)}.jsonl.zst`),
+			zlib.zstdCompressSync(Buffer.from(jsonl([meta(vault), item(2, { type: "UserMessage", id: "z", content: [{ type: "text", text: "From the archive" }] }), item(3, { type: "UserMessage", id: "z2", content: [{ type: "text", text: "And more" }] })]))),
+		);
+		await s.poll();
+		expect(prompts()).toEqual(["From the archive", "And more"]);
+		// A sub-agent's thread compressed: read from the archive, not added again.
+		const plain = join(day, `rollout-2026-12-19T10-01-00-${ID(2)}.jsonl`);
+		const text = await fsp.readFile(plain);
+		rmSync(plain);
+		writeFileSync(plain + ".zst", zlib.zstdCompressSync(text));
+		await s.poll();
+		const m = s.get(ID(1))!.model;
+		expect([...m.tools.values()].filter((c) => c.agentId === `codex-${ID(2)}`)).toHaveLength(1);
+		expect(m.codexThreads?.[1].zst).toBe(true);
+	});
+
+	it("reads a long thread from its tail with the state the skipped part left", async () => {
+		const { home, vault, day } = codexHome();
+		const now = Date.now();
+		const tAt = (s: number) => new Date(now - 60_000 + s * 1000).toISOString();
+		const filler = (i: number) => ({ timestamp: tAt(2), type: "response_item", payload: { type: "reasoning", encrypted_content: "x".repeat(4000) + i } });
+		const lines = [
+			{ ...meta(vault), timestamp: tAt(0), payload: { ...meta(vault).payload, timestamp: tAt(0) } },
+			{ timestamp: tAt(0), type: "turn_context", payload: { model: "gpt-6-luna" } },
+			{ timestamp: tAt(0), type: "event_msg", payload: { type: "task_started" } },
+			{ timestamp: tAt(1), type: "event_msg", payload: { type: "item_completed", item: { type: "UserMessage", id: "u", content: [{ type: "text", text: "The very first prompt" }] } } },
+			...Array.from({ length: Math.ceil(INITIAL_TAIL_BYTES / 4000) + 50 }, (_, i) => filler(i)),
+			// The wrapper of a command, then its item, within the tail.
+			{ timestamp: tAt(30), type: "response_item", payload: { type: "custom_tool_call", call_id: "w1", name: "exec", input: "run" } },
+			{ timestamp: tAt(31), type: "event_msg", payload: { type: "item_completed", item: { type: "CommandExecution", id: "c9", command: "ls", aggregated_output: "", exit_code: 0, status: "completed" } } },
+			{ timestamp: tAt(31), type: "response_item", payload: { type: "custom_tool_call_output", call_id: "w1", output: "done" } },
+		];
+		writeFileSync(join(day, `rollout-2026-12-19T12-00-00-${ID(7)}.jsonl`), jsonl(lines));
+		const s = store(home, vault);
+		await s.poll();
+		const v = s.get(ID(7))!;
+		expect(v.model.model).toBe("gpt-6-luna");
+		expect(v.model.agents.get("main")!.turnOpen).toBe(true);
+		expect(v.model.firstPrompt).toBe("The very first prompt");
+		// Nothing left pending: the wrapper's call belongs to the item format and isn't shown.
+		expect([...v.model.tools.values()].map((c) => [c.name, c.end !== undefined])).toEqual([["Bash", true]]);
+		expect(v.state).toBe("working");
+	});
+
 	it("reads no Codex sessions when they are turned off", async () => {
 		const { home, vault } = codexHome();
 		const s = store(home, vault, false);
@@ -238,7 +399,7 @@ describe("Codex: sessions in the store", () => {
 
 	it("keeps one file per thread, preferring the plain one while it is being compressed", async () => {
 		const { home } = codexHome();
-		const day = join(home, "sessions", "2026", "12", "19");
+		const day = dayDir(home);
 		writeFileSync(join(day, `rollout-2026-12-19T10-00-00-${ID(1)}.jsonl.zst`), zlib.zstdCompressSync(Buffer.from("")));
 		const files = await listRollouts(home);
 		expect(files.filter((f) => f.id === ID(1)).map((f) => f.zst)).toEqual([false]);
@@ -266,5 +427,66 @@ describe("Codex: sessions in the store", () => {
 			[join(vault, "notes", "c.md"), 1],
 		]);
 		expect(recap.agents.map((a) => a.name)).toEqual(["list-notes"]);
+	});
+});
+
+describe("Codex: reading files", () => {
+	let root: string;
+	beforeEach(() => {
+		root = mkdtempSync(join(tmpdir(), "cc-codex-files-"));
+	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	it("reads whole lines starting in a range, finishing the one that crosses its end", async () => {
+		const f = join(root, "t.jsonl");
+		writeFileSync(f, "aaaa\nbbbbbbbb\ncccc\ndddd\n");
+		// Bytes: aaaa\n = 0–4, bbbbbbbb\n = 5–13, cccc\n = 14–18, dddd\n = 19–23.
+		expect(await readLines(f, 0, 7)).toEqual(["aaaa", "bbbbbbbb"]);
+		expect(await readLines(f, 2, 15)).toEqual(["bbbbbbbb", "cccc"]);
+		expect(await readLines(f, 5, 14)).toEqual(["bbbbbbbb"]);
+		expect(await readLines(join(root, "missing"), 0, 10)).toEqual([]);
+	});
+
+	it("walks every rollout only once a minute, and in between only recent folders and files", async () => {
+		const home = join(root, "codex");
+		const oldDay = join(home, "sessions", "2020", "01", "02");
+		const today = new Date();
+		const newDay = join(home, "sessions", String(today.getFullYear()), String(today.getMonth() + 1).padStart(2, "0"), String(today.getDate()).padStart(2, "0"));
+		mkdirSync(oldDay, { recursive: true });
+		mkdirSync(newDay, { recursive: true });
+		const oldFile = join(oldDay, "rollout-x-0199aaaa-0000-7000-8000-0000000000a1.jsonl");
+		writeFileSync(oldFile, "{}\n");
+		const past = new Date(Date.now() - 30 * 86_400_000);
+		utimesSync(oldFile, past, past);
+		const index = new RolloutIndex();
+		const now = Date.now();
+		const cutoff = now - 86_400_000;
+		expect((await index.list(home, cutoff, now)).map((f) => f.id)).toEqual(["0199aaaa-0000-7000-8000-0000000000a1"]);
+
+		const stat = vi.spyOn(fsp, "stat");
+		const readdir = vi.spyOn(fsp, "readdir");
+		writeFileSync(join(newDay, "rollout-y-0199aaaa-0000-7000-8000-0000000000a2.jsonl"), "{}\n");
+		const quick = await index.list(home, cutoff, now + 1000);
+		expect(quick.map((f) => f.id).sort()).toEqual(["0199aaaa-0000-7000-8000-0000000000a1", "0199aaaa-0000-7000-8000-0000000000a2"]);
+		expect(stat.mock.calls.map((c) => String(c[0]))).not.toContain(oldFile);
+		expect(readdir.mock.calls.map((c) => String(c[0]))).not.toContain(join(home, "sessions", "2020"));
+
+		// The old thread resumed: noticed at the next full walk.
+		utimesSync(oldFile, new Date(), new Date());
+		const full = await index.list(home, cutoff, now + FULL_SCAN_MS + 1000);
+		expect(full.find((f) => f.path === oldFile)!.mtimeMs).toBeGreaterThan(cutoff);
+	});
+
+	it("skips a compressed thread it can't decode, until the file changes", async () => {
+		const f = join(root, "rollout-x-0199aaaa-0000-7000-8000-0000000000b1.jsonl.zst");
+		writeFileSync(f, Buffer.from("garbage"));
+		const reader = new CodexThreadReader({ id: "b1", path: f, mtimeMs: 0, size: 7, zst: true }, { child: false, cwd: "/v" });
+		expect(await reader.read()).toEqual([]);
+		expect(reader.bad).toBe(true);
+		writeFileSync(f, zlib.zstdCompressSync(Buffer.from(JSON.stringify(item(1, { type: "UserMessage", id: "u", content: "hi" })) + "\n")));
+		expect(await reader.stale()).toBe(true);
 	});
 });

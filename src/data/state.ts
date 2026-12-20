@@ -59,7 +59,8 @@ export function classifyWithReason(
 	}
 	if (liveStatus === "busy") return { state: "working" };
 	if (pending.length > 0 && age < opts.doneMs) return { state: "working" };
-	if (model.turnOpen && age < OPEN_TURN_MS) return { state: "working" };
+	// The lead's or a sub-agent's turn still open, with activity recently enough.
+	for (const a of model.agents.values()) if (a.turnOpen && now - a.lastActivity < OPEN_TURN_MS) return { state: "working" };
 
 	const turnEnded = model.lastRole === "assistant" && model.lastStopReason !== "tool_use" && model.lastStopReason !== null;
 	if (!turnEnded && age < RECENT_MS) return { state: "working" };

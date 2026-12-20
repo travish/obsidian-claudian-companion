@@ -13,12 +13,13 @@
  * `function_call` records. Once an item is seen, the raw calls are left alone (they'd repeat it).
  * Format notes follow Agent Standup's reader (MIT), see the README's credits.
  */
-import { promises as fsp, statSync } from "fs";
+import { createReadStream, promises as fsp, statSync } from "fs";
 import { homedir } from "os";
-import { join } from "path";
+import { join, posix, win32 } from "path";
 import { fileURLToPath } from "url";
+import { promisify } from "util";
 import * as zlib from "zlib";
-import { isMissing } from "./paths";
+import { WINDOWS_PATH, isMissing } from "./paths";
 import { JsonlTail, SubagentMeta } from "./transcript";
 import { CodexThread } from "./types";
 
@@ -43,6 +44,18 @@ export function codexFolderExists(setting: string): boolean {
 	}
 }
 
+/**
+ * A thread whose content can't be read: a corrupt or unfinished archive, or one larger than allowed.
+ * It is bad data confined to that thread (skipped until its file changes), unlike a filesystem error,
+ * which fails the poll so the board can tell a failed read from an empty one.
+ */
+export class CodexDataError extends Error {}
+
+/** An error from the filesystem (rather than from decoding what was read). */
+function isFsError(e: unknown): boolean {
+	return typeof (e as NodeJS.ErrnoException)?.syscall === "string" || isMissing(e);
+}
+
 const ROLLOUT = /^rollout-.*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(\.zst)?$/i;
 
 export interface RolloutFile {
@@ -57,18 +70,32 @@ export interface RolloutFile {
 
 /** Whether this Node can read compressed threads (22.15 / 23.8 and later). */
 export function zstdAvailable(): boolean {
-	return typeof (zlib as Rec).zstdDecompressSync === "function";
+	return typeof (zlib as Rec).zstdDecompress === "function" && typeof (zlib as Rec).createZstdDecompress === "function";
+}
+
+/** One file per thread: when a thread exists in both forms (being compressed, or opened again), the plain file is the live one. */
+function onePerThread(files: Iterable<RolloutFile>): RolloutFile[] {
+	const byId = new Map<string, RolloutFile>();
+	for (const f of files) {
+		const was = byId.get(f.id);
+		if (!was || (was.zst && !f.zst)) byId.set(f.id, f);
+	}
+	return [...byId.values()];
 }
 
 /**
- * Every rollout file under `<home>/sessions`, one per thread: when a thread exists in both forms
- * (being compressed, or opened again), the plain file is the live one. A missing folder is empty;
- * other errors are thrown, so the store can tell a failed scan from an empty one.
+ * Rollout files under `<home>/sessions`. `wanted` picks the folders to list (all by default) and
+ * `known` gives stats to reuse rather than stat again. A missing folder is empty; other errors are
+ * thrown, so the store can tell a failed scan from an empty one.
  */
-export async function listRollouts(home: string): Promise<RolloutFile[]> {
-	const byId = new Map<string, RolloutFile>();
+async function walkRollouts(
+	home: string,
+	wanted: (parts: string[]) => boolean = () => true,
+	reuse: (path: string) => RolloutFile | undefined = () => undefined,
+): Promise<RolloutFile[]> {
+	const out: RolloutFile[] = [];
 	const zstd = zstdAvailable();
-	const walk = async (dir: string, depth: number) => {
+	const walk = async (dir: string, parts: string[]) => {
 		let entries;
 		try {
 			entries = await fsp.readdir(dir, { withFileTypes: true });
@@ -79,24 +106,96 @@ export async function listRollouts(home: string): Promise<RolloutFile[]> {
 		for (const e of entries) {
 			const path = join(dir, e.name);
 			if (e.isDirectory()) {
-				if (depth < 4) await walk(path, depth + 1);
+				if (parts.length < 4 && wanted([...parts, e.name])) await walk(path, [...parts, e.name]);
 				continue;
 			}
 			const m = ROLLOUT.exec(e.name);
 			if (!m || (m[2] && !zstd)) continue;
-			const id = m[1].toLowerCase();
-			const was = byId.get(id);
-			if (was && !was.zst) continue;
+			const known = reuse(path);
+			if (known) {
+				out.push(known);
+				continue;
+			}
 			try {
 				const st = await fsp.stat(path);
-				byId.set(id, { id, path, mtimeMs: st.mtimeMs, size: st.size, zst: !!m[2] });
+				out.push({ id: m[1].toLowerCase(), path, mtimeMs: st.mtimeMs, size: st.size, zst: !!m[2] });
 			} catch (err) {
 				if (!isMissing(err)) throw err; // gone since the listing (compressed meanwhile): skip
 			}
 		}
 	};
-	await walk(join(home, "sessions"), 0);
-	return [...byId.values()];
+	await walk(join(home, "sessions"), []);
+	return out;
+}
+
+/** Every rollout file under `<home>/sessions`, one per thread. */
+export async function listRollouts(home: string): Promise<RolloutFile[]> {
+	return onePerThread(await walkRollouts(home));
+}
+
+/** How often every rollout file is looked at again, to notice an old thread that was resumed. */
+export const FULL_SCAN_MS = 60_000;
+
+/**
+ * The rollout files, kept between polls so a long history isn't walked and stat'ed every poll.
+ * A full walk runs every `FULL_SCAN_MS`; in between, only the day folders that can hold recent
+ * threads are listed and only files active within the look-back window are stat'ed again. An old
+ * thread resumed in its old folder is noticed at the next full walk.
+ */
+export class RolloutIndex {
+	private files = new Map<string, RolloutFile>();
+	private home = "";
+	private lastFull = 0;
+
+	async list(home: string, cutoff: number, now = Date.now()): Promise<RolloutFile[]> {
+		if (home !== this.home || now - this.lastFull >= FULL_SCAN_MS) {
+			const all = await walkRollouts(home);
+			this.files = new Map(all.map((f) => [f.path, f]));
+			this.home = home;
+			this.lastFull = now;
+			return onePerThread(all);
+		}
+		// Day folders that may hold threads active since the cutoff: a thread's folder is the day it started,
+		// so only folders from the cutoff on hold new threads. (A day of slack covers time zones.)
+		const from = new Date(cutoff - 86_400_000);
+		const key = (y: number, m = 12, d = 31) => y * 10_000 + m * 100 + d;
+		const fromKey = key(from.getFullYear(), from.getMonth() + 1, from.getDate());
+		const wanted = (parts: string[]) => {
+			const n = parts.map(Number);
+			if (n.some((x) => !Number.isInteger(x))) return true;
+			return key(n[0], n[1] ?? 12, n[2] ?? 31) >= fromKey;
+		};
+		const listed = await walkRollouts(home, wanted, (path) => {
+			// Files that were quiet before the cutoff keep their stat until the next full walk.
+			const f = this.files.get(path);
+			return f && f.mtimeMs < cutoff ? f : undefined;
+		});
+		const seen = new Set(listed.map((f) => f.path));
+		for (const [path, f] of this.files) {
+			if (seen.has(path)) continue;
+			if (!wanted(folderParts(home, path))) {
+				// In a folder not listed this time: re-stat it only if it was recently active.
+				if (f.mtimeMs < cutoff) {
+					listed.push(f);
+					continue;
+				}
+				try {
+					const st = await fsp.stat(path);
+					listed.push({ ...f, mtimeMs: st.mtimeMs, size: st.size });
+				} catch (e) {
+					if (!isMissing(e)) throw e;
+				}
+			}
+		}
+		this.files = new Map(listed.map((f) => [f.path, f]));
+		return onePerThread(listed);
+	}
+}
+
+/** The folders between `<home>/sessions` and a rollout file (year, month, day). */
+function folderParts(home: string, path: string): string[] {
+	const rel = path.slice(join(home, "sessions").length).split(/[\\/]/).filter(Boolean);
+	return rel.slice(0, -1);
 }
 
 /** What a thread's first line says about it. */
@@ -106,6 +205,8 @@ export interface CodexHead {
 	parentId?: string;
 	/** Started by another thread (a sub-agent, or a review Codex ran itself): not a session of its own. */
 	child: boolean;
+	/** When the thread started. */
+	started?: number;
 	/** When a sub-agent was started: a forked thread may carry its parent's history before that. */
 	born?: number;
 	nickname?: string;
@@ -126,11 +227,12 @@ export function parseHead(line: string): CodexHead | undefined {
 	const sub = p.source && typeof p.source === "object" ? p.source.subagent : undefined;
 	const spawn = sub && typeof sub.thread_spawn === "object" ? sub.thread_spawn : undefined;
 	const head: CodexHead = { cwd: typeof p.cwd === "string" ? p.cwd : undefined, child: !!p.parent_thread_id || !!sub };
+	const started = Date.parse(p.timestamp ?? r.timestamp);
+	if (Number.isFinite(started)) head.started = started;
 	if (spawn) {
 		const parent = String(spawn.parent_thread_id || p.parent_thread_id || "").toLowerCase();
 		if (parent) head.parentId = parent;
-		const born = Date.parse(p.timestamp ?? r.timestamp);
-		if (Number.isFinite(born)) head.born = born;
+		if (head.started !== undefined) head.born = head.started;
 		head.nickname = str(p.agent_nickname ?? spawn.agent_nickname);
 		head.role = str(p.agent_role ?? spawn.agent_role);
 		head.task = str(String(spawn.agent_path ?? "").split("/").pop());
@@ -162,26 +264,125 @@ export async function readFirstLine(path: string, max = 1024 * 1024): Promise<st
 	}
 }
 
-/** A compressed thread's text, read whole (at most `maxBytes` of it: more throws). */
-export async function readZstText(path: string, maxBytes = 512 * 1024 * 1024): Promise<string> {
-	const unzst = (zlib as Rec).zstdDecompressSync as ((b: Buffer, o?: Rec) => Buffer) | undefined;
-	if (!unzst) return "";
-	return unzst(await fsp.readFile(path), { maxOutputLength: Math.max(1, maxBytes) }).toString("utf8");
+/**
+ * The first line of a compressed thread, decompressing only as far as it goes (at most `max`
+ * bytes). Decoding errors are a `CodexDataError`; filesystem errors are thrown as they are.
+ */
+export function readZstFirstLine(path: string, max = 1024 * 1024): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const input = createReadStream(path);
+		const unzst = (zlib as Rec).createZstdDecompress() as NodeJS.ReadWriteStream & { destroy(): void };
+		const parts: Buffer[] = [];
+		let size = 0;
+		let done = false;
+		const finish = (err: unknown, line?: string) => {
+			if (done) return;
+			done = true;
+			input.destroy();
+			unzst.destroy();
+			if (err) reject(isFsError(err) ? err : new CodexDataError(String((err as Error)?.message ?? err)));
+			else resolve(line ?? "");
+		};
+		input.on("error", (e) => finish(e));
+		unzst.on("error", (e) => finish(e));
+		unzst.on("data", (chunk: Buffer) => {
+			const nl = chunk.indexOf(10);
+			if (nl >= 0) return finish(undefined, Buffer.concat([...parts, chunk.subarray(0, nl)]).toString("utf8"));
+			parts.push(chunk);
+			size += chunk.length;
+			if (size > max) finish(undefined, "");
+		});
+		unzst.on("end", () => finish(undefined, ""));
+		input.pipe(unzst);
+	});
 }
 
-/** A compressed thread's records, read whole. */
-export async function readZstRecords(path: string, maxBytes = 512 * 1024 * 1024): Promise<unknown[]> {
-	const text = await readZstText(path, maxBytes);
+const zstdDecompress = (zlib as Rec).zstdDecompress ? promisify((zlib as Rec).zstdDecompress as (b: Buffer, o: Rec, cb: (e: Error | null, r: Buffer) => void) => void) : undefined;
+
+/**
+ * A compressed thread's text, read whole without blocking (at most `maxBytes` of it). Decoding
+ * errors, and a thread over the limit, are a `CodexDataError`; filesystem errors are thrown as they are.
+ */
+export async function readZstText(path: string, maxBytes = 512 * 1024 * 1024): Promise<string> {
+	if (!zstdDecompress) return "";
+	const data = await fsp.readFile(path);
+	try {
+		return (await zstdDecompress(data, { maxOutputLength: Math.max(1, maxBytes) })).toString("utf8");
+	} catch (e) {
+		throw new CodexDataError(String((e as Error)?.message ?? e));
+	}
+}
+
+/** Parse JSONL text, skipping lines that aren't JSON. */
+function parseLines(lines: Iterable<string>): unknown[] {
 	const out: unknown[] = [];
-	for (const line of text.split("\n")) {
+	for (const line of lines) {
 		if (!line.trim()) continue;
 		try {
 			out.push(JSON.parse(line));
 		} catch {
-			/* a corrupt line: skip */
+			/* a corrupt or partial line: skip */
 		}
 	}
 	return out;
+}
+
+/** A compressed thread's records, read whole. */
+export async function readZstRecords(path: string, maxBytes = 512 * 1024 * 1024): Promise<unknown[]> {
+	return parseLines((await readZstText(path, maxBytes)).split("\n"));
+}
+
+/** How far past a range's end to read to finish the line that crosses it. */
+const LINE_OVERRUN = 1024 * 1024;
+
+/**
+ * The whole lines of a file that start in `[from, to)`: a line cut by `from` is left out (it belongs
+ * to the range before), and the line crossing `to` is finished, reading at most `LINE_OVERRUN` past.
+ * A missing file has no lines.
+ */
+export async function readLines(path: string, from: number, to: number): Promise<string[]> {
+	let fh;
+	try {
+		fh = await fsp.open(path, "r");
+	} catch (e) {
+		if (isMissing(e)) return [];
+		throw e;
+	}
+	try {
+		// One byte early: if it is a newline, the line at `from` is whole.
+		const start = Math.max(0, from - 1);
+		const parts: Buffer[] = [];
+		let pos = start;
+		const limit = to + LINE_OVERRUN;
+		while (pos < limit) {
+			const buf = Buffer.alloc(Math.min(256 * 1024, limit - pos));
+			const { bytesRead } = await fh.read(buf, 0, buf.length, pos);
+			if (!bytesRead) break;
+			const chunk = buf.subarray(0, bytesRead);
+			parts.push(chunk);
+			pos += bytesRead;
+			// Past `to`, stop once the line in progress is finished.
+			if (pos >= to && chunk.indexOf(10, Math.max(0, to - (pos - bytesRead))) >= 0) break;
+		}
+		const data = Buffer.concat(parts);
+		let i = 0;
+		if (from > 0) {
+			// Skip the line cut by `from` (if the byte before `from` is a newline, nothing is skipped).
+			const nl = data.indexOf(10);
+			if (nl < 0) return [];
+			i = nl + 1;
+		}
+		const out: string[] = [];
+		while (i < data.length && start + i < to) {
+			const nl = data.indexOf(10, i);
+			if (nl < 0) break; // unfinished
+			out.push(data.toString("utf8", i, nl));
+			i = nl + 1;
+		}
+		return out;
+	} finally {
+		await fh.close();
+	}
 }
 
 /** Thread names Codex keeps in `session_index.jsonl` (the last line for an id wins). */
@@ -203,9 +404,13 @@ export function parseThreadNames(text: string): Map<string, string> {
 export function inVaultFolder(cwd: string | undefined, vault: string): boolean {
 	if (!cwd || !vault) return false;
 	const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
-	const win = /^[A-Za-z]:|^\/\//.test(vault) || /^[A-Za-z]:/.test(cwd);
-	const c = win ? norm(cwd).toLowerCase() : norm(cwd);
-	const v = win ? norm(vault).toLowerCase() : norm(vault);
+	const c0 = norm(cwd);
+	const v0 = norm(vault);
+	// Drive letters and UNC shares (`\\server\share`, now `//server/share`) are Windows paths: case is ignored.
+	const isWin = (p: string) => /^[A-Za-z]:(\/|$)|^\/\//.test(p);
+	const win = isWin(v0) || isWin(c0);
+	const c = win ? c0.toLowerCase() : c0;
+	const v = win ? v0.toLowerCase() : v0;
 	return c === v || c.startsWith(v + "/");
 }
 
@@ -240,26 +445,40 @@ export function typedText(t: unknown): string {
 
 /** The flag after which a shell's arguments are the script: `-c`, `-lc`, PowerShell's `-Command`, cmd's `/c`. */
 const SCRIPT_FLAG = /^(-l?c|-Command|\/c)$/i;
+/** Programs whose script flag introduces a script (others, such as `git -c` or `python -c`, are shown whole). */
+const SHELLS = /^(bash|sh|zsh|fish|dash|ksh|pwsh|powershell|cmd)(\.exe)?$/i;
 
 /**
  * A shell call as the tool it ran in and its script: `["bash", "-lc", "x"]` is Bash running `x`, and
- * `[".../pwsh.exe", "-Command", "x"]` (Codex on Windows) is PowerShell running `x`.
+ * `[".../pwsh.exe", "-Command", "x"]` (Codex on Windows) is PowerShell running `x`. Other programs'
+ * argv is shown whole.
  */
 function shellCall(c: unknown): { name: "Bash" | "PowerShell"; command: string } {
 	if (!Array.isArray(c)) return { name: "Bash", command: String(c ?? "") };
 	const args = c.map(String);
 	const exe = (args[0] ?? "").split(/[\\/]/).pop() ?? "";
 	const name = /^(pwsh|powershell)(\.exe)?$/i.test(exe) ? "PowerShell" : "Bash";
+	if (!SHELLS.test(exe)) return { name, command: args.join(" ") };
 	const flag = args.findIndex((a, i) => i > 0 && i < args.length - 1 && SCRIPT_FLAG.test(a));
 	return { name, command: flag > 0 ? args.slice(flag + 1).join(" ") : args.join(" ") };
 }
 
-/** The removed and added lines of a unified diff (what Claude Code's Edit calls old and new). */
-function diffSides(d: unknown): { del: string; add: string } {
+/**
+ * The removed and added lines of a diff (what Claude Code's Edit calls old and new). In a unified
+ * diff the file headers (`---`, `+++`, `diff`, `index`) come before the first hunk; after it, every
+ * `-` and `+` line is content, even one that reads `--- x`. `apply_patch` bodies have no file headers.
+ */
+function diffSides(d: unknown, unified: boolean): { del: string; add: string } {
 	const add: string[] = [];
 	const del: string[] = [];
+	let inHunk = !unified;
 	for (const l of String(d ?? "").split("\n")) {
-		if (/^(\+\+\+ |--- |@@|diff |index |\*\*\* )/.test(l)) continue;
+		if (l.startsWith("@@")) {
+			inHunk = true;
+			continue;
+		}
+		if (!inHunk) continue; // headers before the first hunk
+		if (l.startsWith("\\ No newline")) continue;
 		if (l[0] === "+") add.push(l.slice(1));
 		else if (l[0] === "-") del.push(l.slice(1));
 	}
@@ -273,25 +492,18 @@ function patchFiles(text: unknown): { type: string; file: string; del: string; a
 	for (const l of String(text ?? "").split("\n")) {
 		const m = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(l);
 		if (m) out.push((cur = { type: m[1].toLowerCase(), file: m[2].trim(), body: [] }));
-		else if (cur && !/^\*\*\* (Begin|End) Patch/.test(l)) cur.body.push(l);
+		else if (cur && !/^\*\*\* (Begin Patch|End Patch|End of File|Move to:)/.test(l)) cur.body.push(l);
 	}
-	return out.map((x) => ({ type: x.type, file: x.file, ...diffSides(x.body.join("\n")) }));
+	return out.map((x) => ({ type: x.type, file: x.file, ...diffSides(x.body.join("\n"), false) }));
 }
 
 const SHELL_CALLS = /^(shell|shell_command|exec_command|local_shell|unified_exec|container\.exec)$/;
-
-function filePath(p: unknown): unknown {
-	if (typeof p !== "string" || !/^file:\/\//i.test(p)) return p;
-	try {
-		return fileURLToPath(p);
-	} catch {
-		return p;
-	}
-}
+/** Raw calls kept in the current format too: no item reports them. */
+const RAW_ALWAYS = /^(request_user_input|update_plan)/;
 
 /**
  * Turns the records of one Codex thread, in order, into Claude Code–style records. Keep one per
- * thread (it remembers the format generation, the model, call names and the last stop reason).
+ * thread (it remembers the format generation, the model, open calls and the last stop reason).
  */
 export class CodexTranslator {
 	/** The current format (item_completed events) has been seen: raw calls repeat it. */
@@ -302,19 +514,56 @@ export class CodexTranslator {
 	private n = 0;
 	private lastTotal: number | undefined;
 	private lastTs = 0;
-	/** Names of calls made, by id (for their outputs). */
-	private calls = new Map<string, string>();
+	/** Calls emitted and not yet answered, by id, with their tool names. Only these take an output. */
+	private open = new Map<string, string>();
 	/** apply_patch calls over several files: the extra ids their output answers too. */
 	private fanOut = new Map<string, number>();
+	/** The last turn start or end seen while priming. */
+	private primedTurn: Rec | undefined;
+	private priming = false;
 
 	/**
-	 * @param cwd where the thread runs, put on every record (paths in it are relative to that)
+	 * @param cwd where the thread runs, put on every record; relative file paths are resolved against it
 	 * @param born for a sub-agent, when it was started: earlier records are its parent's history
 	 */
 	constructor(
 		private readonly cwd?: string,
 		private readonly born?: number,
 	) {}
+
+	/**
+	 * Learn the state left by records that won't be shown (those before the part of a long thread that
+	 * is read): the format, the model, open calls and whether a turn is open. Returns the records that
+	 * carry that state over (the last turn start or end).
+	 */
+	prime(records: Iterable<unknown>): Rec[] {
+		this.priming = true;
+		this.primedTurn = undefined;
+		try {
+			for (const r of records) this.translate(r as Rec);
+		} finally {
+			this.priming = false;
+		}
+		// Calls opened before the read part can't be shown: their outputs, if read, are ignored.
+		this.open.clear();
+		return this.primedTurn ? [this.primedTurn] : [];
+	}
+
+	/** A file path as an absolute one: file URLs converted, relative paths resolved against the thread's folder. */
+	private abs(p: unknown): unknown {
+		if (typeof p !== "string" || !p) return p;
+		let s = p;
+		if (/^file:\/\//i.test(s)) {
+			try {
+				s = fileURLToPath(s);
+			} catch {
+				return p;
+			}
+		}
+		if (WINDOWS_PATH.test(s) || s.startsWith("/") || !this.cwd) return s;
+		const cwd = /^file:\/\//i.test(this.cwd) ? fileURLToPath(this.cwd) : this.cwd;
+		return WINDOWS_PATH.test(cwd) ? win32.join(cwd, s) : posix.join(cwd, s);
+	}
 
 	translate(r: Rec): Rec[] {
 		if (!r || typeof r !== "object") return [];
@@ -337,8 +586,18 @@ export class CodexTranslator {
 				message: { id: `codex-${this.n++}`, role: "assistant", model: this.model, content, stop_reason: stop, ...(usage ? { usage } : {}) },
 			});
 		};
+		const result = (id: string, text: unknown, isError: boolean) => {
+			if (!this.open.delete(id)) return;
+			user([{ type: "tool_result", tool_use_id: id, content: String(text ?? "").trimEnd(), is_error: isError }]);
+		};
+		/** Close calls still open: a question answered in a typed reply, or everything when a turn ends. */
+		const closeOpen = (which: (name: string) => boolean, text: string, isError: boolean) => {
+			for (const [id, name] of [...this.open]) if (which(name)) result(id, text, isError);
+		};
 		const typed = (text: unknown) => {
 			const s = typedText(text);
+			// What the person types next answers a question still open (when no output for it came).
+			closeOpen((n) => n === "AskUserQuestion", s, false);
 			if (s) user(s);
 		};
 		const say = (text: unknown, final: boolean) => {
@@ -346,18 +605,20 @@ export class CodexTranslator {
 			if (s) assistant([{ type: "text", text: s }], final ? "end_turn" : null);
 		};
 		const call = (id: string, name: string, input: Rec, at?: number) => {
-			this.calls.set(id, name);
+			if (!this.priming) this.open.set(id, name);
 			// A call is placed when it started, never before what the file already said.
 			const when = at && at <= t ? Math.max(at, 0) : t;
 			assistant([{ type: "tool_use", id, name, input }], "tool_use", when);
 		};
-		const result = (id: string, text: unknown, isError: boolean) =>
-			user([{ type: "tool_result", tool_use_id: id, content: String(text ?? "").trimEnd(), is_error: isError }]);
-		const turn = (open: boolean) => out.push({ type: "turn", ...base(), open });
+		const turn = (open: boolean) => {
+			const rec = { type: "turn", ...base(), open };
+			out.push(rec);
+			if (this.priming) this.primedTurn = rec;
+		};
 
 		if (r.type === "turn_context") {
 			if (typeof p.model === "string") this.model = p.model;
-			return out;
+			return this.priming ? [] : out;
 		}
 
 		if (r.type === "event_msg") {
@@ -365,39 +626,41 @@ export class CodexTranslator {
 				case "task_started":
 				case "turn_started":
 					turn(true);
-					return out;
+					break;
 				case "task_complete":
 				case "turn_complete":
-				case "turn_aborted":
-					// The turn is over (or was stopped): it's the person's turn.
+				case "turn_aborted": {
+					// The turn is over (or was stopped): calls still open won't be answered.
+					const aborted = p.type === "turn_aborted";
+					closeOpen(() => true, aborted ? "Stopped: the turn was interrupted." : "", aborted);
 					assistant([], "end_turn");
 					turn(false);
-					return out;
+					break;
+				}
 				case "user_message":
 					if (!this.items) typed(p.message);
-					return out;
+					break;
 				case "agent_message":
 					if (!this.items) say(p.message, p.phase === "final_answer");
-					return out;
+					break;
 				case "token_count": {
 					const info = p.info && typeof p.info === "object" ? p.info : undefined;
 					const u = info?.last_token_usage;
 					const total = info?.total_token_usage?.total_tokens;
 					// The same numbers are written again when only the rate limits moved.
-					if (!u || (total != null && total === this.lastTotal)) return out;
+					if (!u || (total != null && total === this.lastTotal)) break;
 					this.lastTotal = total;
 					const cached = u.cached_input_tokens || 0;
 					const usage: Rec = { input_tokens: Math.max(0, (u.input_tokens || 0) - cached), cache_read_input_tokens: cached, output_tokens: u.output_tokens || 0 };
 					if (info.model_context_window > 0) usage.context_window = info.model_context_window;
 					assistant([], this.stop, t, usage);
-					return out;
+					break;
 				}
 				case "item_completed":
-					if (p.item && typeof p.item === "object") this.item(p.item, p, t, { typed, say, call, result });
-					return out;
-				default:
-					return out;
+					if (p.item && typeof p.item === "object") this.item(p.item, p, { typed, say, call, result });
+					break;
 			}
+			return this.priming ? [] : out;
 		}
 
 		// response_item: what the model sent, raw.
@@ -416,37 +679,33 @@ export class CodexTranslator {
 				}
 			}
 			const name = String(p.name || (p.type === "local_shell_call" ? "shell" : ""));
-			// The agent asks the person something, in both generations.
+			// Questions and plans have no item of their own, so they're read raw in both generations.
+			if (this.items && !RAW_ALWAYS.test(name)) return [];
 			if (/^request_user_input/.test(name)) {
 				const qs = Array.isArray(a.questions) ? a.questions : [];
 				call(id, "AskUserQuestion", { questions: qs.map((q: Rec) => ({ question: q?.question || q?.title || "", options: Array.isArray(q?.options) ? q.options : [] })) });
-				return out;
-			}
-			if (this.items) return out;
-			if (SHELL_CALLS.test(name)) {
+			} else if (SHELL_CALLS.test(name)) {
 				const sh = shellCall(a.command ?? a.cmd);
 				call(id, sh.name, { command: sh.command });
-			}
-			else if (name === "apply_patch") {
+			} else if (name === "apply_patch") {
 				const files = patchFiles(a.input ?? a.patch);
 				if (!files.length) call(id, "Edit", { file_path: "", old_string: "", new_string: String(a.input ?? a.patch ?? "").slice(0, 500) });
 				if (files.length > 1) this.fanOut.set(id, files.length);
 				files.forEach((f, i) => {
 					const cid = i ? `${id}:${i}` : id;
-					if (f.type === "add") call(cid, "Write", { file_path: f.file, content: f.add });
-					else call(cid, "Edit", { file_path: f.file, old_string: f.del, new_string: f.add });
+					if (f.type === "add") call(cid, "Write", { file_path: this.abs(f.file), content: f.add });
+					else call(cid, "Edit", { file_path: this.abs(f.file), old_string: f.del, new_string: f.add });
 				});
 			} else if (name === "update_plan") {
 				const plan = Array.isArray(a.plan) ? a.plan : [];
 				call(id, "TodoWrite", { todos: plan.map((x: Rec) => ({ content: x?.step || "", status: x?.status || "pending" })) });
-			} else if (name === "view_image") call(id, "Read", { file_path: a.path });
+			} else if (name === "view_image") call(id, "Read", { file_path: this.abs(a.path) });
 			else if (name) call(id, p.namespace ? `${String(p.namespace).replace(/::$/, "")}__${name}` : name, a);
-			return out;
+			return this.priming ? [] : out;
 		}
 		if ((p.type === "function_call_output" || p.type === "custom_tool_call_output" || p.type === "local_shell_call_output") && id) {
-			// In the current format the item already carried the output.
-			if (this.items && this.calls.get(id) !== "AskUserQuestion") return out;
-			if (!this.calls.has(id)) return out;
+			// Only calls emitted here take an output (in the current format, the item already carried it).
+			if (!this.open.has(id)) return [];
 			let text: unknown = p.output;
 			let err = false;
 			if (typeof text === "string" && text[0] === "{") {
@@ -465,20 +724,19 @@ export class CodexTranslator {
 			}
 			result(id, partsText(text), err);
 			for (let i = 1; i < (this.fanOut.get(id) ?? 0); i++) result(`${id}:${i}`, "", err);
-			return out;
+			return this.priming ? [] : out;
 		}
 		if (p.type === "web_search_call" && !this.items && id) {
 			call(id, "WebSearch", { query: p.action?.query || "" });
 			result(id, "", false); // no output record follows
 		}
-		return out;
+		return this.priming ? [] : out;
 	}
 
 	/** One `item_completed` event (the current format): the call and its result together. */
 	private item(
 		it: Rec,
 		p: Rec,
-		t: number,
 		f: {
 			typed: (text: unknown) => void;
 			say: (text: unknown, final: boolean) => void;
@@ -507,9 +765,10 @@ export class CodexTranslator {
 				const changes = it.changes && typeof it.changes === "object" ? Object.entries(it.changes as Rec) : [];
 				changes.forEach(([file, c], i) => {
 					const cid = i ? `${id}:${i}` : id;
-					const d = diffSides(c?.unified_diff);
-					if (c?.type === "add") f.call(cid, "Write", { file_path: file, content: c.content != null ? String(c.content) : d.add }, at);
-					else f.call(cid, "Edit", { file_path: file, old_string: c?.type === "delete" && c.content != null ? String(c.content) : d.del, new_string: d.add }, at);
+					const d = diffSides(c?.unified_diff, true);
+					const path = this.abs(file);
+					if (c?.type === "add") f.call(cid, "Write", { file_path: path, content: c.content != null ? String(c.content) : d.add }, at);
+					else f.call(cid, "Edit", { file_path: path, old_string: c?.type === "delete" && c.content != null ? String(c.content) : d.del, new_string: d.add }, at);
 					f.result(cid, "", it.status === "failed");
 				});
 				return;
@@ -519,7 +778,7 @@ export class CodexTranslator {
 				f.result(id, partsText(it.result?.content), it.status === "failed" || !!it.result?.isError);
 				return;
 			case "ImageView":
-				f.call(id, "Read", { file_path: filePath(it.path) }, at);
+				f.call(id, "Read", { file_path: this.abs(it.path) }, at);
 				f.result(id, "", false);
 				return;
 			case "Extension": {
@@ -543,8 +802,8 @@ export class CodexTranslator {
 }
 
 /** The first thing the person typed, found in the head of a thread too long to read whole. */
-export function codexFirstPrompt(text: string): string | undefined {
-	for (const line of text.split("\n")) {
+export function codexFirstPrompt(lines: Iterable<string>): string | undefined {
+	for (const line of lines) {
 		if (!line.includes('"user_message"') && !line.includes('"UserMessage"')) continue;
 		let j: Rec;
 		try {
@@ -559,14 +818,27 @@ export function codexFirstPrompt(text: string): string | undefined {
 	return undefined;
 }
 
+/** How much of a long thread, before the part that is read, is looked at for the state it leaves. */
+export const PRIME_BYTES = 2 * 1024 * 1024;
+/** How much of a long thread's start is looked at for its first prompt. */
+export const CODEX_HEAD_BYTES = 1024 * 1024;
+
 /**
  * New records of one thread, translated. A plain file is followed like a Claude transcript (read
- * from its tail at first); a compressed one is read whole, again only if it changes.
+ * from its tail at first, with the state before the tail primed); a compressed one is read whole,
+ * once (`stale()` says when it changed, which needs the session rebuilt).
  */
 export class CodexThreadReader {
 	readonly translator: CodexTranslator;
 	private tail: JsonlTail | undefined;
+	private primed = false;
+	/** Signature (mtime and size) of the compressed file when read, or when found unreadable. */
 	private zstSig = "";
+	/** The compressed file couldn't be decoded (at `zstSig`). */
+	bad = false;
+	/** The first prompt, from the head of a long thread (once read). */
+	firstPrompt: string | undefined;
+	private headRead = false;
 
 	constructor(
 		readonly file: RolloutFile,
@@ -576,28 +848,61 @@ export class CodexThreadReader {
 		if (!file.zst) this.tail = new JsonlTail(file.path);
 	}
 
-	/** Byte offset the first read began at: more than 0 when the head of a long thread was skipped. */
-	get startOffset(): number {
-		return this.tail?.startOffset ?? 0;
+	private async sig(): Promise<string | undefined> {
+		try {
+			const st = await fsp.stat(this.file.path);
+			return `${st.mtimeMs}:${st.size}`;
+		} catch (e) {
+			if (isMissing(e)) return undefined;
+			throw e;
+		}
+	}
+
+	/** Whether the file changed in a way that can't be read on from where this reader is: the session must be rebuilt. */
+	async stale(): Promise<boolean> {
+		if (this.tail) {
+			// Truncated or replaced: the tail would start over and repeat what was read.
+			const sig = await this.sig();
+			return sig !== undefined && this.tail.size > 0 && Number(sig.split(":")[1]) < this.tail.size;
+		}
+		if (!this.zstSig) return false;
+		const sig = await this.sig();
+		return sig !== undefined && sig !== this.zstSig;
 	}
 
 	async read(): Promise<Rec[]> {
+		const out: Rec[] = [];
 		let raw: unknown[];
-		if (this.tail) raw = await this.tail.read();
-		else {
-			let sig: string;
-			try {
-				const st = await fsp.stat(this.file.path);
-				sig = `${st.mtimeMs}:${st.size}`;
-			} catch (e) {
-				if (isMissing(e)) return [];
-				throw e;
+		if (this.tail) {
+			raw = await this.tail.read();
+			// A long thread is read from its tail: learn the state the skipped part leaves first.
+			if (!this.primed && this.tail.startOffset > 0) {
+				const start = this.tail.startOffset;
+				const lines = await readLines(this.file.path, Math.max(0, start - PRIME_BYTES), start);
+				out.push(...this.translator.prime(parseLines(lines)));
 			}
-			if (sig === this.zstSig) return [];
-			raw = await readZstRecords(this.file.path);
+			this.primed = true;
+			if (this.tail.startOffset > 0 && !this.headRead) {
+				// The first prompt, from the head; retried next time if the read fails.
+				const lines = await readLines(this.file.path, 0, Math.min(CODEX_HEAD_BYTES, this.tail.startOffset));
+				this.firstPrompt = codexFirstPrompt(lines);
+				this.headRead = true;
+			}
+		} else {
+			const sig = await this.sig();
+			if (sig === undefined || sig === this.zstSig) return [];
+			try {
+				raw = await readZstRecords(this.file.path);
+				this.bad = false;
+			} catch (e) {
+				if (!(e instanceof CodexDataError)) throw e;
+				// Bad data in this thread only: skip it until the file changes.
+				this.zstSig = sig;
+				this.bad = true;
+				return [];
+			}
 			this.zstSig = sig;
 		}
-		const out: Rec[] = [];
 		for (const r of raw) out.push(...this.translator.translate(r as Rec));
 		return out;
 	}

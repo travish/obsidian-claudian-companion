@@ -7,17 +7,17 @@ import { classifyWithReason, currentTool, indicators, ClassifyOptions } from "./
 import { CodexThread, LiveStatus, MAIN_AGENT, SessionModel, SessionView, STATE_ORDER, TextLimits } from "./types";
 import {
 	CODEX_AGENT_PREFIX,
+	CodexDataError,
 	CodexHead,
 	CodexThreadReader,
 	RolloutFile,
-	codexFirstPrompt,
+	RolloutIndex,
 	codexMeta,
 	inVaultFolder,
-	listRollouts,
 	parseHead,
 	parseThreadNames,
 	readFirstLine,
-	readZstRecords,
+	readZstFirstLine,
 	resolveCodexHome,
 } from "./codex";
 
@@ -81,6 +81,9 @@ export class SessionStore extends Events {
 	/** First lines of Codex threads, by path: they never change once whole. */
 	private codexHeads = new Map<string, CodexHead>();
 	private codexNames = { sig: "", names: new Map<string, string>() };
+	/** Threads whose archive couldn't be decoded, with the file signature it failed at. */
+	private codexBadHeads = new Map<string, string>();
+	private codexIndex = new RolloutIndex();
 	lastError: string | undefined;
 
 	constructor(private opts: StoreOptions) {
@@ -243,56 +246,78 @@ export class SessionStore extends Events {
 		return changed;
 	}
 
-	/** A Codex thread's first line, read once it is whole (a compressed thread is read whole for it). */
+	/**
+	 * A Codex thread's first line, read once it is whole (a compressed thread is decompressed only that
+	 * far). A thread whose archive can't be decoded is skipped until its file changes.
+	 */
 	private async codexHead(f: RolloutFile): Promise<CodexHead | undefined> {
 		const known = this.codexHeads.get(f.path);
 		if (known) return known;
+		const sig = `${f.mtimeMs}:${f.size}`;
+		if (this.codexBadHeads.get(f.path) === sig) return undefined;
 		let head: CodexHead | undefined;
 		try {
-			if (f.zst) {
-				const first = (await readZstRecords(f.path))[0];
-				head = first ? parseHead(JSON.stringify(first)) : undefined;
-			} else head = parseHead(await readFirstLine(f.path));
+			head = parseHead(f.zst ? await readZstFirstLine(f.path) : await readFirstLine(f.path));
 		} catch (e) {
 			if (isMissing(e)) return undefined; // compressed or deleted since the listing
-			throw e;
+			if (!(e instanceof CodexDataError)) throw e;
+			this.codexBadHeads.set(f.path, sig);
+			return undefined;
 		}
 		if (head) {
-			if (this.codexHeads.size > 5000) this.codexHeads.clear();
+			if (this.codexHeads.size > 20_000) this.codexHeads.clear();
 			this.codexHeads.set(f.path, head);
 		}
 		return head;
 	}
 
+	/** The thread a thread belongs to: itself, or (for a sub-agent) the thread the person started. */
+	private async codexTop(f: RolloutFile, head: CodexHead, byId: Map<string, RolloutFile>): Promise<{ file: RolloutFile; head: CodexHead } | undefined> {
+		let top = f;
+		let topHead = head;
+		for (let n = 0; topHead.parentId && n < 32; n++) {
+			const parent = byId.get(topHead.parentId);
+			const parentHead = parent && (await this.codexHead(parent));
+			if (!parent || !parentHead) return undefined; // a sub-agent whose parent is gone
+			top = parent;
+			topHead = parentHead;
+		}
+		// A thread Codex started itself (a review) is not a session of its own.
+		return topHead.child ? undefined : { file: top, head: topHead };
+	}
+
 	/**
 	 * Codex sessions active within the look-back window: threads the person started in the vault's
-	 * folder (any folder with "show every project"), each with the sub-agent threads it started.
+	 * folder (any folder with "show every project"), each with every thread it started, however
+	 * long ago those went quiet (replay and recaps read them all).
 	 */
 	private async scanCodex(cutoff: number, seen: Set<string>): Promise<boolean> {
 		const home = resolveCodexHome(this.opts.codexHome ?? "");
-		const files = await listRollouts(home);
+		const files = await this.codexIndex.list(home, cutoff);
 		const byId = new Map(files.map((f) => [f.id, f]));
 		const families = new Map<string, CodexFamily>();
+		// Sessions with a thread active since the cutoff.
 		for (const f of files) {
 			if (f.mtimeMs < cutoff) continue;
 			const head = await this.codexHead(f);
-			if (!head) continue;
-			// Up to the thread the person started: a sub-agent's activity keeps its session listed.
-			let top = f;
-			let topHead = head;
-			for (let n = 0; topHead.parentId && n < 32; n++) {
-				const parent = byId.get(topHead.parentId);
-				const parentHead = parent && (await this.codexHead(parent));
-				if (!parent || !parentHead) break;
-				top = parent;
-				topHead = parentHead;
+			const top = head && (await this.codexTop(f, head, byId));
+			if (!top || families.has(top.file.id)) continue;
+			if (!this.opts.allProjects && !inVaultFolder(top.head.cwd, this.opts.vaultPath)) continue;
+			families.set(top.file.id, { top: top.file, head: top.head, children: [] });
+		}
+		if (families.size) {
+			// Their threads: started after the earliest of them, so only those files are looked at.
+			let earliest = Infinity;
+			for (const fam of families.values()) earliest = Math.min(earliest, fam.head.started ?? Math.min(cutoff, fam.top.mtimeMs));
+			for (const f of files) {
+				if (f.mtimeMs < earliest || families.has(f.id)) continue;
+				const head = await this.codexHead(f);
+				if (!head?.parentId) continue;
+				const top = await this.codexTop(f, head, byId);
+				const fam = top && families.get(top.file.id);
+				if (fam) fam.children.push({ file: f, head });
 			}
-			// A thread Codex started itself (a review), or a sub-agent whose parent is gone: not a session.
-			if (topHead.child) continue;
-			if (!this.opts.allProjects && !inVaultFolder(topHead.cwd, this.opts.vaultPath)) continue;
-			let family = families.get(top.id);
-			if (!family) families.set(top.id, (family = { top, head: topHead, children: [] }));
-			if (f !== top) family.children.push({ file: f, head });
+			for (const fam of families.values()) fam.children.sort((a, b) => (a.head.started ?? 0) - (b.head.started ?? 0) || (a.file.id < b.file.id ? -1 : 1));
 		}
 
 		const names = await this.codexThreadNames(home);
@@ -301,12 +326,8 @@ export class SessionStore extends Events {
 			const id = family.top.id;
 			seen.add(id);
 			let t = this.tracked.get(id);
-			// A thread compressed (or opened again) moves to another file: read it from the start again.
-			if (!t?.codex || t.codex.main.file.path !== family.top.path) {
-				const model = newSession(id, family.top.path, home, this.opts.limits);
-				model.provider = "codex";
-				model.agents.get(MAIN_AGENT)!.name = this.opts.leadName || "Lead";
-				t = { model, headScanned: false, codex: { main: new CodexThreadReader(family.top, family.head), subs: new Map() } };
+			if (!t?.codex || (await this.codexNeedsRebuild(t.codex, family))) {
+				t = this.newCodexSession(family, home);
 				this.tracked.set(id, t);
 				changed = true;
 			}
@@ -317,6 +338,28 @@ export class SessionStore extends Events {
 		return changed;
 	}
 
+	private newCodexSession(family: CodexFamily, home: string): Tracked {
+		const model = newSession(family.top.id, family.top.path, home, this.opts.limits);
+		model.provider = "codex";
+		model.agents.get(MAIN_AGENT)!.name = this.opts.leadName || "Lead";
+		return { model, headScanned: false, codex: { main: new CodexThreadReader(family.top, family.head), subs: new Map() } };
+	}
+
+	/**
+	 * Whether a session must be read again from scratch: one of its threads moved to another file
+	 * (compressed, or opened again), or changed in a way that can't be read on from where it was (a
+	 * compressed thread rewritten, a plain one truncated). Reading on would repeat what was applied.
+	 */
+	private async codexNeedsRebuild(r: CodexReader, family: CodexFamily): Promise<boolean> {
+		if (r.main.file.path !== family.top.path) return true;
+		for (const { file } of family.children) {
+			const reader = r.subs.get(CODEX_AGENT_PREFIX + file.id);
+			if (reader && reader.file.path !== file.path) return true;
+		}
+		for (const reader of [r.main, ...r.subs.values()]) if (await reader.stale()) return true;
+		return false;
+	}
+
 	private async readCodexSession(t: Tracked, r: CodexReader, family: CodexFamily): Promise<boolean> {
 		const model = t.model;
 		let changed = false;
@@ -324,11 +367,9 @@ export class SessionStore extends Events {
 			applyRecord(model, rec);
 			changed = true;
 		}
-		if (r.main.startOffset > 0 && !t.headScanned) {
+		if (r.main.firstPrompt && !t.headScanned) {
+			model.firstPrompt = r.main.firstPrompt.slice(0, 200);
 			t.headScanned = true;
-			const head = await readHead(model.file, Math.min(HEAD_SCAN_BYTES, r.main.startOffset));
-			const first = codexFirstPrompt(head);
-			if (first) model.firstPrompt = first.slice(0, 200);
 			changed = true;
 		}
 		const threads: CodexThread[] = [{ agentId: MAIN_AGENT, path: family.top.path, zst: family.top.zst, cwd: family.head.cwd }];
@@ -338,7 +379,7 @@ export class SessionStore extends Events {
 			const thread: CodexThread = { agentId, path: file.path, zst: file.zst, cwd: head.cwd, born: head.born, type: head.role, name: head.task || head.nickname, parentId };
 			threads.push(thread);
 			let reader = r.subs.get(agentId);
-			if (!reader || reader.file.path !== file.path) {
+			if (!reader) {
 				reader = new CodexThreadReader(file, head);
 				r.subs.set(agentId, reader);
 				registerSubagent(model, agentId, codexMeta(thread));
@@ -406,18 +447,6 @@ export class SessionStore extends Events {
 				(a, b) =>
 					STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) || b.model.lastActivity - a.model.lastActivity,
 			);
-	}
-}
-
-/** The first `bytes` of a file, as text. */
-async function readHead(path: string, bytes: number): Promise<string> {
-	const fh = await fsp.open(path, "r");
-	try {
-		const buf = Buffer.alloc(bytes);
-		const { bytesRead } = await fh.read(buf, 0, bytes, 0);
-		return buf.subarray(0, bytesRead).toString("utf8");
-	} finally {
-		await fh.close();
 	}
 }
 

@@ -14,6 +14,11 @@ export interface Agent {
 	model?: string;
 	outputTokens: number;
 	contextTokens: number;
+	/**
+	 * The agent's turn is under way (Codex says when one starts and ends; see data/codex.ts). Its
+	 * commands are written only once done, so without this a long command would look like a pause.
+	 */
+	turnOpen?: boolean;
 	/** Context window the agent's transcript states (Codex does), used before any guess from the model name. */
 	contextWindow?: number;
 	firstActivity: number;
@@ -135,11 +140,6 @@ export interface SessionModel {
 	id: string;
 	/** Claude Code when unset. */
 	provider?: Provider;
-	/**
-	 * A turn is under way (Codex says when one starts and ends; see data/codex.ts). Its commands are
-	 * written only once done, so without this a long command would look like the person's turn.
-	 */
-	turnOpen?: boolean;
 	/** Codex sessions: the files of the session's threads, the main one first (for replay and recaps). */
 	codexThreads?: CodexThread[];
 	file: string;
