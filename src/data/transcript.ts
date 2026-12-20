@@ -367,6 +367,13 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 			if (found) setTitle(model, found.title, found.source);
 			return;
 		}
+		case "turn":
+			// A turn opening or closing (Codex records, translated in data/codex.ts). A sub-agent thread
+			// whose turn is over has finished, until it is given another.
+			if (isMain) model.turnOpen = rec.open === true;
+			else agent.finished = rec.open !== true;
+			touch(model, agent, ts(rec));
+			return;
 		case "cost-state":
 			if (isMain && typeof rec.totalCostUSD === "number") model.costUSD = rec.totalCostUSD;
 			return;
@@ -456,6 +463,7 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 		model.countedMessages.add(agentId + msg.id);
 		agent.outputTokens += usage.output_tokens ?? 0;
 	}
+	if (usage && typeof usage.context_window === "number" && usage.context_window > 0) agent.contextWindow = usage.context_window;
 	if (usage) {
 		agent.contextTokens =
 			(usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
@@ -531,6 +539,8 @@ export interface SubagentMeta {
 	toolUseId?: string;
 	model?: string;
 	finished?: boolean;
+	/** The agent that started this one, when no spawn call says so (Codex sub-agent threads). */
+	parentId?: string;
 }
 
 export function registerSubagent(model: SessionModel, agentId: string, meta: SubagentMeta | undefined): Agent {
@@ -545,6 +555,7 @@ export function registerSubagent(model: SessionModel, agentId: string, meta: Sub
 		agent.spawnToolUseId = meta.toolUseId ?? agent.spawnToolUseId;
 		if (meta.model) agent.model = agent.model ?? meta.model;
 		if (meta.finished) agent.finished = true;
+		if (meta.parentId) agent.parentId = meta.parentId;
 	}
 	linkSubagent(model, agent);
 	return agent;

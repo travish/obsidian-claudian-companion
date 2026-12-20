@@ -1,6 +1,6 @@
 import { FileSystemAdapter, Notice, Plugin, WorkspaceLeaf } from "obsidian";
 import { SessionStore, StoreOptions } from "./data/store";
-import { CompanionSettingTab, CompanionSettings, DEFAULT_SETTINGS } from "./settings";
+import { CompanionSettingTab, CompanionSettings, DEFAULT_SETTINGS, codexEnabled } from "./settings";
 import { StatusBar } from "./ui/StatusBar";
 import { Notifier } from "./ui/Notifier";
 import { DEFAULT_TEXT_LIMITS, SessionView } from "./data/types";
@@ -65,6 +65,8 @@ export default class ClaudianCompanionPlugin extends Plugin {
 			claudeDir: s.claudeDir,
 			vaultPath: this.vaultPath,
 			allProjects: s.allProjects,
+			codex: codexEnabled(s),
+			codexHome: s.codexHome,
 			pollMs: s.pollMs,
 			idleMinutes: s.idleMinutes,
 			lookbackHours: s.lookbackHours,

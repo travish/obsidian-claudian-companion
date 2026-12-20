@@ -17,6 +17,13 @@
   color: var(--cc-state); border: 1px solid var(--cc-state);
 }
 
+/* which agent a session is from */
+.cc-provider {
+  display: inline-block; padding: 0 6px; border-radius: var(--radius-s); flex: none;
+  font-size: var(--font-ui-smaller); color: var(--text-muted); background: var(--background-modifier-hover);
+}
+.cc-provider-codex { color: var(--text-on-accent); background: var(--color-blue); }
+
 /* board */
 .cc-board-header { display: flex; align-items: center; justify-content: space-between; gap: var(--size-4-2); margin-bottom: var(--size-4-2); }
 .cc-board-header h4 { margin: 0; }

@@ -3,7 +3,8 @@ import { join } from "path";
 import { agentIdFromFile, isMissing, listFiles, readJson } from "./paths";
 import { MAX_EVENTS, applyRecord, isAgentTool, linkSubagent, newSession, registerSubagent, SubagentMeta, userPromptText } from "./transcript";
 import { classifyWithReason, ClassifyOptions, currentTool, indicators } from "./state";
-import { MAIN_AGENT, SessionModel, SessionView, TextLimits } from "./types";
+import { CodexThread, MAIN_AGENT, Provider, SessionModel, SessionView, TextLimits } from "./types";
+import { CodexTranslator, codexMeta, readZstText } from "./codex";
 
 /**
  * Session replay (#8). The whole session (its main transcript and every sub-agent transcript) is
@@ -121,6 +122,49 @@ export async function loadReplaySource(file: string, projectDir: string, session
 		subs.push({ agentId: agentIdFromFile(f.path), meta, records: parseJsonl(text) });
 	}
 	return { main, subs, bytes };
+}
+
+/** Every record of a session, Claude Code's or Codex's (translated), for replay and recaps. */
+export async function loadSessionSource(m: SessionModel, maxBytes = REPLAY_MAX_BYTES): Promise<ReplaySource> {
+	if (m.provider === "codex" && m.codexThreads?.length) return loadCodexSource(m.codexThreads, maxBytes);
+	return loadReplaySource(m.file, m.projectDir, m.id, maxBytes);
+}
+
+/** A Codex session's threads, read whole and translated into Claude Code records. */
+export async function loadCodexSource(threads: CodexThread[], maxBytes = REPLAY_MAX_BYTES): Promise<ReplaySource> {
+	let bytes = 0;
+	const sizes: number[] = [];
+	for (const th of threads) {
+		let size = 0;
+		try {
+			size = (await fsp.stat(th.path)).size;
+		} catch (e) {
+			if (!isMissing(e)) throw e;
+		}
+		sizes.push(size);
+		bytes += size;
+	}
+	if (bytes > maxBytes) throw new ReplayTooLarge(bytes);
+	const src: ReplaySource = { main: [], subs: [], bytes: 0 };
+	for (const [i, th] of threads.entries()) {
+		if (!sizes[i]) continue;
+		let text: string;
+		try {
+			text = th.zst ? await readZstText(th.path, maxBytes - src.bytes) : await fsp.readFile(th.path, "utf8");
+		} catch (e) {
+			if (isMissing(e)) continue; // compressed or deleted since the poll
+			throw e;
+		}
+		// Compressed threads are counted by what they hold.
+		src.bytes += th.zst ? Buffer.byteLength(text) : sizes[i];
+		if (src.bytes > maxBytes) throw new ReplayTooLarge(src.bytes);
+		const tr = new CodexTranslator(th.cwd, th.agentId === MAIN_AGENT ? undefined : th.born);
+		const records: unknown[] = [];
+		for (const r of parseJsonl(text)) records.push(...tr.translate(r as Rec));
+		if (th.agentId === MAIN_AGENT) src.main = records;
+		else src.subs.push({ agentId: th.agentId, meta: codexMeta(th), records });
+	}
+	return src;
 }
 
 function recTime(rec: Rec): number {
@@ -253,6 +297,7 @@ export function buildTimeline(src: ReplaySource, gapCap = GAP_CAP_MS): Timeline 
 
 export interface ReplayInit {
 	id: string;
+	provider?: Provider;
 	file: string;
 	projectDir: string;
 	limits: TextLimits;
@@ -277,6 +322,7 @@ export class ReplayPlayer {
 
 	private fresh(): SessionModel {
 		const m = newSession(this.init.id, this.init.file, this.init.projectDir, this.init.limits);
+		if (this.init.provider) m.provider = this.init.provider;
 		m.agents.get(MAIN_AGENT)!.name = this.init.leadName || "Lead";
 		return m;
 	}

@@ -1,9 +1,25 @@
 import { Events } from "obsidian";
+import { promises as fsp } from "fs";
 import { join } from "path";
 import { HEAD_SCAN_BYTES, JsonlTail, applyRecord, linkSubagent, mergeHead, newSession, registerSubagent, scanHead, setTitle, SubagentMeta } from "./transcript";
-import { agentIdFromFile, encodeProjectDir, listDirs, listFiles, readJson, resolveClaudeDir, sessionIdFromFile } from "./paths";
+import { agentIdFromFile, encodeProjectDir, isMissing, listDirs, listFiles, readJson, resolveClaudeDir, sessionIdFromFile } from "./paths";
 import { classifyWithReason, currentTool, indicators, ClassifyOptions } from "./state";
-import { LiveStatus, SessionModel, SessionView, STATE_ORDER, TextLimits } from "./types";
+import { CodexThread, LiveStatus, MAIN_AGENT, SessionModel, SessionView, STATE_ORDER, TextLimits } from "./types";
+import {
+	CODEX_AGENT_PREFIX,
+	CodexHead,
+	CodexThreadReader,
+	RolloutFile,
+	codexFirstPrompt,
+	codexMeta,
+	inVaultFolder,
+	listRollouts,
+	parseHead,
+	parseThreadNames,
+	readFirstLine,
+	readZstRecords,
+	resolveCodexHome,
+} from "./codex";
 
 export interface StoreOptions {
 	claudeDir: string;
@@ -17,19 +33,41 @@ export interface StoreOptions {
 	leadName: string;
 	/** Text kept per message / tool result when reading transcripts. */
 	limits: TextLimits;
+	/** Read Codex sessions too (#10). */
+	codex?: boolean;
+	/** Codex's folder setting ("" for `$CODEX_HOME` or `~/.codex`). */
+	codexHome?: string;
+}
+
+interface ClaudeReader {
+	main: JsonlTail;
+	subs: Map<string, JsonlTail>;
+	subMetaChecked: Map<string, number>;
+}
+
+interface CodexReader {
+	main: CodexThreadReader;
+	/** Sub-agent threads, by agent id. */
+	subs: Map<string, CodexThreadReader>;
 }
 
 interface Tracked {
 	model: SessionModel;
-	main: JsonlTail;
-	subs: Map<string, JsonlTail>;
-	subMetaChecked: Map<string, number>;
 	/** Whether the skipped head of a large main transcript was scanned for title and first prompt. */
 	headScanned: boolean;
+	claude?: ClaudeReader;
+	codex?: CodexReader;
+}
+
+/** A Codex session found in a scan: the thread the person started, and the threads it started. */
+interface CodexFamily {
+	top: RolloutFile;
+	head: CodexHead;
+	children: { file: RolloutFile; head: CodexHead }[];
 }
 
 /**
- * Watches Claude Code transcripts by polling (fs.watch is unreliable on
+ * Watches Claude Code transcripts (and Codex rollouts) by polling (fs.watch is unreliable on
  * Windows and network drives) and keeps a parsed model per session.
  * Emits "changed" after every successful poll, and "poll-failed" when a poll
  * could not read the transcripts (the previous sessions are kept).
@@ -40,6 +78,9 @@ export class SessionStore extends Events {
 	private timer: number | undefined;
 	private polling = false;
 	private views: SessionView[] = [];
+	/** First lines of Codex threads, by path: they never change once whole. */
+	private codexHeads = new Map<string, CodexHead>();
+	private codexNames = { sig: "", names: new Map<string, string>() };
 	lastError: string | undefined;
 
 	constructor(private opts: StoreOptions) {
@@ -52,7 +93,9 @@ export class SessionStore extends Events {
 			opts.allProjects !== this.opts.allProjects ||
 			opts.vaultPath !== this.opts.vaultPath ||
 			opts.limits.messageChars !== this.opts.limits.messageChars ||
-			opts.limits.resultChars !== this.opts.limits.resultChars;
+			opts.limits.resultChars !== this.opts.limits.resultChars ||
+			!!opts.codex !== !!this.opts.codex ||
+			(opts.codexHome ?? "") !== (this.opts.codexHome ?? "");
 		this.opts = opts;
 		// Re-read transcripts from scratch so new limits apply to old text too.
 		if (rescope) this.tracked.clear();
@@ -68,6 +111,11 @@ export class SessionStore extends Events {
 	stop() {
 		if (this.timer !== undefined) window.clearInterval(this.timer);
 		this.timer = undefined;
+	}
+
+	/** Whether Codex sessions are read too. */
+	get codexEnabled(): boolean {
+		return !!this.opts.codex;
 	}
 
 	get claudeDir() {
@@ -136,20 +184,19 @@ export class SessionStore extends Events {
 				const id = sessionIdFromFile(f.path);
 				seen.add(id);
 				let t = this.tracked.get(id);
-				if (!t) {
+				if (!t?.claude) {
 					t = {
 						model: newSession(id, f.path, dir, this.opts.limits),
-						main: new JsonlTail(f.path),
-						subs: new Map(),
-						subMetaChecked: new Map(),
 						headScanned: false,
+						claude: { main: new JsonlTail(f.path), subs: new Map(), subMetaChecked: new Map() },
 					};
-					t.model.agents.get("main")!.name = this.opts.leadName || "Lead";
+					t.model.agents.get(MAIN_AGENT)!.name = this.opts.leadName || "Lead";
 					this.tracked.set(id, t);
 				}
-				if (await this.readSession(t)) changed = true;
+				if (await this.readSession(t, t.claude!)) changed = true;
 			}
 		}
+		if (this.opts.codex && (await this.scanCodex(cutoff, seen))) changed = true;
 		for (const id of [...this.tracked.keys()]) {
 			if (!seen.has(id)) {
 				this.tracked.delete(id);
@@ -159,14 +206,14 @@ export class SessionStore extends Events {
 		return changed;
 	}
 
-	private async readSession(t: Tracked): Promise<boolean> {
+	private async readSession(t: Tracked, r: ClaudeReader): Promise<boolean> {
 		let changed = false;
-		const recs = await t.main.read();
-		for (const r of recs) applyRecord(t.model, r as Record<string, unknown>);
+		const recs = await r.main.read();
+		for (const rec of recs) applyRecord(t.model, rec as Record<string, unknown>);
 		if (recs.length) changed = true;
 		// Large transcripts are read from the tail only: scan the head once for the title and first prompt (#3).
-		if (t.main.startOffset > 0 && !t.headScanned) {
-			mergeHead(t.model, await scanHead(t.model.file, Math.min(HEAD_SCAN_BYTES, t.main.startOffset)));
+		if (r.main.startOffset > 0 && !t.headScanned) {
+			mergeHead(t.model, await scanHead(t.model.file, Math.min(HEAD_SCAN_BYTES, r.main.startOffset)));
 			t.headScanned = true;
 			changed = true;
 		}
@@ -175,25 +222,150 @@ export class SessionStore extends Events {
 		const subFiles = await listFiles(subDir, (n) => n.startsWith("agent-") && n.endsWith(".jsonl"));
 		for (const f of subFiles) {
 			const agentId = agentIdFromFile(f.path);
-			let tail = t.subs.get(agentId);
+			let tail = r.subs.get(agentId);
 			if (!tail) {
 				tail = new JsonlTail(f.path);
-				t.subs.set(agentId, tail);
+				r.subs.set(agentId, tail);
 				changed = true;
 			}
 			// Re-read meta when the transcript changes (it flips `finished`).
-			if (t.subMetaChecked.get(agentId) !== f.mtimeMs) {
+			if (r.subMetaChecked.get(agentId) !== f.mtimeMs) {
 				const meta = await readJson<SubagentMeta>(f.path.replace(/\.jsonl$/, ".meta.json"));
 				registerSubagent(t.model, agentId, meta);
 				// Cache only after a successful read, so a failed read is retried next poll.
-				t.subMetaChecked.set(agentId, f.mtimeMs);
+				r.subMetaChecked.set(agentId, f.mtimeMs);
 			}
 			const subRecs = await tail.read();
-			for (const r of subRecs) applyRecord(t.model, r as Record<string, unknown>, agentId);
+			for (const rec of subRecs) applyRecord(t.model, rec as Record<string, unknown>, agentId);
 			if (subRecs.length) changed = true;
 		}
 		if (changed) for (const a of t.model.agents.values()) linkSubagent(t.model, a);
 		return changed;
+	}
+
+	/** A Codex thread's first line, read once it is whole (a compressed thread is read whole for it). */
+	private async codexHead(f: RolloutFile): Promise<CodexHead | undefined> {
+		const known = this.codexHeads.get(f.path);
+		if (known) return known;
+		let head: CodexHead | undefined;
+		try {
+			if (f.zst) {
+				const first = (await readZstRecords(f.path))[0];
+				head = first ? parseHead(JSON.stringify(first)) : undefined;
+			} else head = parseHead(await readFirstLine(f.path));
+		} catch (e) {
+			if (isMissing(e)) return undefined; // compressed or deleted since the listing
+			throw e;
+		}
+		if (head) {
+			if (this.codexHeads.size > 5000) this.codexHeads.clear();
+			this.codexHeads.set(f.path, head);
+		}
+		return head;
+	}
+
+	/**
+	 * Codex sessions active within the look-back window: threads the person started in the vault's
+	 * folder (any folder with "show every project"), each with the sub-agent threads it started.
+	 */
+	private async scanCodex(cutoff: number, seen: Set<string>): Promise<boolean> {
+		const home = resolveCodexHome(this.opts.codexHome ?? "");
+		const files = await listRollouts(home);
+		const byId = new Map(files.map((f) => [f.id, f]));
+		const families = new Map<string, CodexFamily>();
+		for (const f of files) {
+			if (f.mtimeMs < cutoff) continue;
+			const head = await this.codexHead(f);
+			if (!head) continue;
+			// Up to the thread the person started: a sub-agent's activity keeps its session listed.
+			let top = f;
+			let topHead = head;
+			for (let n = 0; topHead.parentId && n < 32; n++) {
+				const parent = byId.get(topHead.parentId);
+				const parentHead = parent && (await this.codexHead(parent));
+				if (!parent || !parentHead) break;
+				top = parent;
+				topHead = parentHead;
+			}
+			// A thread Codex started itself (a review), or a sub-agent whose parent is gone: not a session.
+			if (topHead.child) continue;
+			if (!this.opts.allProjects && !inVaultFolder(topHead.cwd, this.opts.vaultPath)) continue;
+			let family = families.get(top.id);
+			if (!family) families.set(top.id, (family = { top, head: topHead, children: [] }));
+			if (f !== top) family.children.push({ file: f, head });
+		}
+
+		const names = await this.codexThreadNames(home);
+		let changed = false;
+		for (const family of families.values()) {
+			const id = family.top.id;
+			seen.add(id);
+			let t = this.tracked.get(id);
+			// A thread compressed (or opened again) moves to another file: read it from the start again.
+			if (!t?.codex || t.codex.main.file.path !== family.top.path) {
+				const model = newSession(id, family.top.path, home, this.opts.limits);
+				model.provider = "codex";
+				model.agents.get(MAIN_AGENT)!.name = this.opts.leadName || "Lead";
+				t = { model, headScanned: false, codex: { main: new CodexThreadReader(family.top, family.head), subs: new Map() } };
+				this.tracked.set(id, t);
+				changed = true;
+			}
+			const name = names.get(id);
+			if (name) setTitle(t.model, name, "ai");
+			if (await this.readCodexSession(t, t.codex!, family)) changed = true;
+		}
+		return changed;
+	}
+
+	private async readCodexSession(t: Tracked, r: CodexReader, family: CodexFamily): Promise<boolean> {
+		const model = t.model;
+		let changed = false;
+		for (const rec of await r.main.read()) {
+			applyRecord(model, rec);
+			changed = true;
+		}
+		if (r.main.startOffset > 0 && !t.headScanned) {
+			t.headScanned = true;
+			const head = await readHead(model.file, Math.min(HEAD_SCAN_BYTES, r.main.startOffset));
+			const first = codexFirstPrompt(head);
+			if (first) model.firstPrompt = first.slice(0, 200);
+			changed = true;
+		}
+		const threads: CodexThread[] = [{ agentId: MAIN_AGENT, path: family.top.path, zst: family.top.zst, cwd: family.head.cwd }];
+		for (const { file, head } of family.children) {
+			const agentId = CODEX_AGENT_PREFIX + file.id;
+			const parentId = head.parentId && head.parentId !== family.top.id ? CODEX_AGENT_PREFIX + head.parentId : MAIN_AGENT;
+			const thread: CodexThread = { agentId, path: file.path, zst: file.zst, cwd: head.cwd, born: head.born, type: head.role, name: head.task || head.nickname, parentId };
+			threads.push(thread);
+			let reader = r.subs.get(agentId);
+			if (!reader || reader.file.path !== file.path) {
+				reader = new CodexThreadReader(file, head);
+				r.subs.set(agentId, reader);
+				registerSubagent(model, agentId, codexMeta(thread));
+				changed = true;
+			}
+			for (const rec of await reader.read()) {
+				applyRecord(model, rec, agentId);
+				changed = true;
+			}
+		}
+		model.codexThreads = threads;
+		if (changed) for (const a of model.agents.values()) linkSubagent(model, a);
+		return changed;
+	}
+
+	/** Thread names from `session_index.jsonl`, re-read when it changes. */
+	private async codexThreadNames(home: string): Promise<Map<string, string>> {
+		const file = join(home, "session_index.jsonl");
+		try {
+			const st = await fsp.stat(file);
+			const sig = `${file}:${st.mtimeMs}:${st.size}`;
+			if (sig !== this.codexNames.sig) this.codexNames = { sig, names: parseThreadNames(await fsp.readFile(file, "utf8")) };
+		} catch (e) {
+			if (!isMissing(e)) throw e;
+			this.codexNames = { sig: "", names: new Map() };
+		}
+		return this.codexNames.names;
 	}
 
 	private async readLive() {
@@ -234,6 +406,18 @@ export class SessionStore extends Events {
 				(a, b) =>
 					STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) || b.model.lastActivity - a.model.lastActivity,
 			);
+	}
+}
+
+/** The first `bytes` of a file, as text. */
+async function readHead(path: string, bytes: number): Promise<string> {
+	const fh = await fsp.open(path, "r");
+	try {
+		const buf = Buffer.alloc(bytes);
+		const { bytesRead } = await fh.read(buf, 0, bytes, 0);
+		return buf.subarray(0, bytesRead).toString("utf8");
+	} finally {
+		await fh.close();
 	}
 }
 

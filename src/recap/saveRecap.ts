@@ -1,7 +1,7 @@
 import { App, FuzzySuggestModal, Notice, TFile, TFolder, moment, normalizePath } from "obsidian";
 import type ClaudianCompanionPlugin from "../main";
 import { occupiedPaths, safeFileName, uniqueNotePath, vaultFolder } from "../data/plan";
-import { ReplayPlayer, ReplayTooLarge, buildTimeline, loadReplaySource } from "../data/replay";
+import { ReplayPlayer, ReplayTooLarge, buildTimeline, loadSessionSource } from "../data/replay";
 import { SessionView, STATE_LABEL } from "../data/types";
 import { sessionTitle } from "../ui/format";
 import { collectRecap, fillTemplate, guard, mergeRecap, noteSessionId, recapMarkdown, recapProperties, vaultLinker } from "./buildRecap";
@@ -41,7 +41,7 @@ export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: stri
 	const app = plugin.app;
 	try {
 		const m = v.model;
-		const timeline = buildTimeline(await loadReplaySource(m.file, m.projectDir, m.id));
+		const timeline = buildTimeline(await loadSessionSource(m));
 		if (!timeline.entries.length) {
 			new Notice("There's nothing to recap in this session yet.");
 			return;
@@ -49,6 +49,7 @@ export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: stri
 		const s = plugin.settings;
 		const model = new ReplayPlayer(timeline, {
 			id: m.id,
+			provider: m.provider,
 			file: m.file,
 			projectDir: m.projectDir,
 			limits: { messageChars: s.storedMessageChars, resultChars: s.storedResultChars },

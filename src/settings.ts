@@ -2,10 +2,15 @@ import { App, PluginSettingTab, Setting } from "obsidian";
 import type ClaudianCompanionPlugin from "./main";
 import { parseClock } from "./data/needsYou";
 import { DEFAULT_WINDOW, LARGE_WINDOW, parseOverrides } from "./data/models";
+import { codexFolderExists } from "./data/codex";
 
 export interface CompanionSettings {
 	claudeDir: string;
 	allProjects: boolean;
+	/** Read Codex sessions too. Unset: on when Codex's folder exists. */
+	codexSessions: boolean | null;
+	/** Codex's folder ("" for $CODEX_HOME or ~/.codex). */
+	codexHome: string;
 	followNewest: boolean;
 	pollMs: number;
 	idleMinutes: number;
@@ -43,6 +48,8 @@ type NumericKey = "feedPreviewChars" | "feedPreviewLines" | "storedMessageChars"
 export const DEFAULT_SETTINGS: CompanionSettings = {
 	claudeDir: "",
 	allProjects: false,
+	codexSessions: null,
+	codexHome: "",
 	followNewest: true,
 	pollMs: 2000,
 	idleMinutes: 3,
@@ -63,6 +70,11 @@ export const DEFAULT_SETTINGS: CompanionSettings = {
 	recapFolder: "Claude recaps",
 	recapTemplate: "",
 };
+
+/** Whether Codex sessions are read: the setting, or by default whether Codex's folder exists. */
+export function codexEnabled(s: Pick<CompanionSettings, "codexSessions" | "codexHome">): boolean {
+	return s.codexSessions ?? codexFolderExists(s.codexHome);
+}
 
 export class CompanionSettingTab extends PluginSettingTab {
 	constructor(app: App, private plugin: ClaudianCompanionPlugin) {
@@ -90,6 +102,24 @@ export class CompanionSettingTab extends PluginSettingTab {
 			.addToggle((t) =>
 				t.setValue(s.allProjects).onChange(async (v) => {
 					s.allProjects = v;
+					await save();
+				}),
+			);
+		new Setting(containerEl)
+			.setName("Show Codex sessions")
+			.setDesc("Also show sessions of OpenAI's Codex (which Claudian can run too) whose working folder is this vault. On by default when Codex's folder exists.")
+			.addToggle((t) =>
+				t.setValue(codexEnabled(s)).onChange(async (v) => {
+					s.codexSessions = v;
+					await save();
+				}),
+			);
+		new Setting(containerEl)
+			.setName("Codex folder")
+			.setDesc("Where Codex keeps its data. Leave empty for $CODEX_HOME or ~/.codex.")
+			.addText((t) =>
+				t.setPlaceholder("~/.codex").setValue(s.codexHome).onChange(async (v) => {
+					s.codexHome = v;
 					await save();
 				}),
 			);
