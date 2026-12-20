@@ -269,7 +269,7 @@ const LIVE_FENCES = /((?:`{3,}|~{3,})[ \t]*)(dataview|datacore|js-engine)/gi;
  * over quoted lines), or at the start of a line, after indentation, quote or list markers (a fenced
  * or indented block's first line). A `=` or `$=` there is how Dataview recognizes a query.
  */
-const QUERY_START = /(`+[\s>]*|^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*)(\$?=)/gm;
+const QUERY_START = /(`+[\s>]*|^(?:[ \t>]|(?:[-*+]|\d+[.)])[ \t])*)(\$?=)/gm;
 
 /**
  * Make transcript text inert, with zero-width spaces (invisible, and kept out of what you'd copy
@@ -287,6 +287,18 @@ export function guard(text: string): string {
 		.replace(QUERY_START, "$1\u200b$2")
 		.replace(LIVE_FENCES, "$1\u200b$2")
 		.replace(/<(code)\b/gi, "<\u200b$1");
+}
+
+/** `text` with a closing fence added if it ends inside a fenced block (cut short mid-block). */
+function closeFences(text: string): string {
+	let fence: string | undefined;
+	for (const line of text.split("\n")) {
+		const run = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+		if (!run) continue;
+		if (!fence) fence = run;
+		else if (run[0] === fence[0] && run.length >= fence.length && line.trim() === run) fence = undefined;
+	}
+	return fence ? `${text}\n${fence}` : text;
 }
 
 function quote(text: string): string {
@@ -318,7 +330,7 @@ export function recapMarkdown(d: RecapData, links: RecapLinker): string {
 	if (d.prompts.length) {
 		out.push("", "## Prompts");
 		d.prompts.forEach((p, i) => {
-			const text = p.text.length > PROMPT_CHARS ? p.text.slice(0, PROMPT_CHARS) + "…" : p.text;
+			const text = p.text.length > PROMPT_CHARS ? closeFences(p.text.slice(0, PROMPT_CHARS) + "…") : p.text;
 			out.push("", `**${i + 1}.** ${time(p.t)}`, quote(text));
 		});
 	}
@@ -378,6 +390,8 @@ export function recapMarkdown(d: RecapData, links: RecapLinker): string {
  */
 function findRecapBlock(content: string): { from: number; to: number } | undefined {
 	let fence: string | undefined;
+	// A fence opened inside a quote ends with the quote, closed or not (as Markdown renders it).
+	let fenceQuoted = false;
 	let start: number | undefined;
 	let offset = 0;
 	for (const line of content.split("\n")) {
@@ -390,8 +404,10 @@ function findRecapBlock(content: string): { from: number; to: number } | undefin
 		// code span, not a fence); a closing one is the fence characters alone.
 		const f = /^(`{3,})[^`]*$|^(~{3,})/.exec(inner);
 		const run = f?.[1] ?? f?.[2];
+		if (fence && fenceQuoted && !trimmed.startsWith(">")) fence = undefined;
 		if (run && !fence) {
 			fence = run;
+			fenceQuoted = trimmed.startsWith(">");
 			continue;
 		}
 		if (fence) {

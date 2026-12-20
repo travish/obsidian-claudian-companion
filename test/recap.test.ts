@@ -317,3 +317,22 @@ describe("recap fourth review", () => {
 	});
 });
 
+describe("recap fifth review", () => {
+	it("break a query after alternating list and quote markers", () => {
+		expect(guard("- >     $= dv.paragraph(42)")).toBe("- >     \u200b$= dv.paragraph(42)");
+		expect(guard("> 1. > = x")).toBe("> 1. > \u200b= x");
+	});
+
+	it("find the block again after a long prompt is cut inside a code block", () => {
+		const long = "Look:\n```js\n" + "x();\n".repeat(600);
+		const first = recapMarkdown(recap([user(long, 0), say("ok", 1)]), vaultLinker(VAULT));
+		const note = `My notes.\n\n${first}\n`;
+		const again = mergeRecap(note, `${RECAP_START}\nnew\n${RECAP_END}`);
+		expect(again.split(RECAP_START)).toHaveLength(2); // replaced, not appended
+		expect(again).toBe(`My notes.\n\n${RECAP_START}\nnew\n${RECAP_END}\n`);
+		// A quoted fence left open by hand also ends with its quote.
+		const open = `> \`\`\`js\n> x\n\n${RECAP_START}\nold\n${RECAP_END}\n`;
+		expect(mergeRecap(open, "B")).toBe(`> \`\`\`js\n> x\n\nB\n`);
+	});
+});
+
