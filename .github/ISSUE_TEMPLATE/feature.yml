@@ -1,0 +1,29 @@
+name: Feature request
+description: Propose something new or an improvement
+type: Feature
+labels: ["triage"]
+body:
+  - type: textarea
+    id: overview
+    attributes:
+      label: Overview
+      description: What should be built, who is it for, and why?
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance criteria
+      description: What must be true for this to be done?
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Design ideas, mockups, links, or related issues
