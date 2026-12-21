@@ -1,0 +1,21 @@
+name: Task
+description: Maintenance, documentation, tests, or other internal work
+type: Task
+labels: ["triage"]
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: Task
+      description: What needs to be done, and why?
+    validations:
+      required: true
+
+  - type: textarea
+    id: definition-of-done
+    attributes:
+      label: Definition of done
+      placeholder: |
+        - [ ] ...
+    validations:
+      required: true
