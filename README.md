@@ -152,6 +152,7 @@ Branches flow `develop` → `preview` → `main`. Work branches start from `deve
 - Publishing stops if another merged release PR is still unpublished, because only the merged one was built and checked.
 - If the upload fails, use "Re-run failed jobs" on that run. To rebuild and re-attach the files to an existing release, run the publish-release workflow by hand with its tag.
 - After a release, a PR syncs `main` back into `develop`, and `preview` is moved forward to `main`.
+- Dependabot opens security updates against `main`. A workflow moves them to `preview`, so they ship with the next release.
 - `versions.json` maps a plugin version to the oldest Obsidian version it supports. Obsidian reads it only for apps older than `minAppVersion`, so add an entry only when `minAppVersion` changes.
 
 ## Credits
