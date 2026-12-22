@@ -16,6 +16,6 @@ permissions:
 
 jobs:
   check-release-token:
-    uses: travish/git-flow/.github/workflows/shared-check-release-token.yml@4.1.0
+    uses: travish/git-flow/.github/workflows/shared-check-release-token.yml@4.2.0
     secrets:
       RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
