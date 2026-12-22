@@ -1,0 +1,19 @@
+# claude-code-review.yml
+# ----------------------------------------------------------------------------------------------------------------------
+name: Claude Code Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+    branches:
+      - preview
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  claude-review:
+    uses: travish/git-flow/.github/workflows/shared-claude-review.yml@4.1.0
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

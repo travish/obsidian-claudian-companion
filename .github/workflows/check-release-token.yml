@@ -1,0 +1,21 @@
+# check-release-token.yml
+# ----------------------------------------------------------------------------------------------------------------------
+name: check-release-token
+
+on:
+  schedule:
+    - cron: "17 7 * * 1"
+  workflow_dispatch: {}
+  # Tests changes to this file before they are merged.
+  pull_request:
+    paths:
+      - .github/workflows/*check-release-token.yml
+
+permissions:
+  contents: read
+
+jobs:
+  check-release-token:
+    uses: travish/git-flow/.github/workflows/shared-check-release-token.yml@4.1.0
+    secrets:
+      RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}

@@ -1,0 +1,51 @@
+# ci.yml
+# ----------------------------------------------------------------------------------------------------------------------
+name: ci
+
+on:
+  pull_request: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # --------------------------------------------------------------------------------------------------------------------
+  # Job: checks
+  # Purpose: Runs the project's own scripts. A script that package.json doesn't have is skipped, so a new project
+  #          starts out passing and gains checks as it adds 'lint', 'typecheck', 'test' and 'build'.
+  # --------------------------------------------------------------------------------------------------------------------
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint --if-present
+      - run: npm run typecheck --if-present
+      - run: npm test --if-present
+      - run: npm run build --if-present
+
+  # --------------------------------------------------------------------------------------------------------------------
+  # Job: workflows
+  # Purpose: Checks the workflow files and the shell code inside them.
+  # --------------------------------------------------------------------------------------------------------------------
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker://rhysd/actionlint:1.7.12
+        with:
+          args: -color

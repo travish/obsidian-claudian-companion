@@ -1,0 +1,17 @@
+# 04-retarget-dependabot.yml
+# ----------------------------------------------------------------------------------------------------------------------
+name: retarget-dependabot
+
+on:
+  # Runs again on 'synchronize' and 'reopened' in case Dependabot rebuilds a PR against 'main'.
+  pull_request:
+    types: [opened, reopened, synchronize]
+    branches:
+      - main
+
+permissions:
+  pull-requests: write
+
+jobs:
+  retarget:
+    uses: travish/git-flow/.github/workflows/shared-retarget-dependabot.yml@4.1.0

@@ -148,11 +148,14 @@ npm run dev       # watch, redeploying on every rebuild
 Branches flow `develop` → `preview` → `main`. Work branches start from `develop` and merge into `preview` with conventional-commit messages.
 
 - Every push to `preview` runs release-please. It keeps one release PR open into `main`, which bumps the version in `package.json`, `package-lock.json` and `manifest.json` and updates `CHANGELOG.md`. Before version 1.0, `feat` bumps the minor version and `fix` the patch. A `Release-As: x.y.z` commit footer sets the version by hand.
-- Merge commits repeat their PR's title, which release-please would list as a second entry. The build workflow removes changelog lines that point at merge commits (`scripts/dedupe-changelog.mjs`), from both `CHANGELOG.md` and the release PR's body.
+- Merge commits repeat their PR's title, which release-please would list as a second entry. The build workflow removes changelog lines that point at merge commits, from both `CHANGELOG.md` and the release PR's body.
 - Merging the release PR into `main` first tests and builds the plugin and checks that `manifest.json` carries the release version, so a failure leaves no release behind. Then it tags the release (`0.2.0`, with no `v`, as Obsidian expects) and attaches `main.js`, `manifest.json` and `styles.css` to the GitHub release. Those three files are what Obsidian installs.
 - Publishing stops if another merged release PR is still unpublished, because only the merged one was built and checked.
 - If the upload fails, use "Re-run failed jobs" on that run. To rebuild and re-attach the files to an existing release, run the publish-release workflow by hand with its tag.
 - After a release, a PR syncs `main` back into `develop`, and `preview` is moved forward to `main`.
+- Dependabot opens security updates against `main`. A workflow moves them to `preview`, so they ship with the next release.
+- The workflows call the shared ones in [git-flow](https://github.com/travish/git-flow/blob/main/docs/git-flow.md) at a fixed release. Only the plugin's build and upload jobs live here.
+- Pull requests into `preview` need passing tests, a build and a conventional-commit title. Claude reviews each one, and the `ollama-review` label asks for a second opinion.
 - `versions.json` maps a plugin version to the oldest Obsidian version it supports. Obsidian reads it only for apps older than `minAppVersion`, so add an entry only when `minAppVersion` changes.
 
 ## Codex sessions
