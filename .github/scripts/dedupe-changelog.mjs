@@ -5,7 +5,7 @@
 // conventional commit, so every PR shows up twice: once for its own commit (with
 // "closes #N") and once for the merge commit. This keeps the first and drops the second.
 //
-// Usage: node scripts/dedupe-changelog.mjs <merge-shas-file> <markdown-file>...
+// Usage: node .github/scripts/dedupe-changelog.mjs <merge-shas-file> <markdown-file>...
 // The SHA file lists full commit SHAs, one per line (`git rev-list --merges <branch>`).
 // Each markdown file is rewritten in place; the script prints how many lines it removed.
 
@@ -36,7 +36,7 @@ export function parseShas(text) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
 	const [shaFile, ...files] = process.argv.slice(2);
 	if (!shaFile || files.length === 0) {
-		console.error("Usage: node scripts/dedupe-changelog.mjs <merge-shas-file> <markdown-file>...");
+		console.error("Usage: node .github/scripts/dedupe-changelog.mjs <merge-shas-file> <markdown-file>...");
 		process.exit(2);
 	}
 	const shas = parseShas(readFileSync(shaFile, "utf8"));

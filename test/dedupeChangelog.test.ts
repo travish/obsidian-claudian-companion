@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error: plain ESM script without type declarations
-import { dedupeNotes, parseShas } from "../scripts/dedupe-changelog.mjs";
+import { dedupeNotes, parseShas } from "../.github/scripts/dedupe-changelog.mjs";
 
 const MERGE = "d823e154efd7795f666a6cbd8a255b7327f07464";
 const OWN = "cabe4b404bd3dcd8adf71a0040469465b27cb15d";
