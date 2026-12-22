@@ -1,0 +1,35 @@
+# 04-retarget-dependabot.yml
+# ----------------------------------------------------------------------------------------------------------------------
+name: retarget-dependabot
+
+permissions:
+  pull-requests: write
+
+on:
+  # Runs again on 'synchronize' and 'reopened' in case Dependabot rebuilds a PR against 'main'.
+  pull_request:
+    types: [opened, reopened, synchronize]
+    branches:
+      - main
+
+jobs:
+  # --------------------------------------------------------------------------------------------------------------------
+  # Job: retarget
+  # Trigger: Dependabot opens or updates a Pull Request into 'main'.
+  # Purpose: Moves the PR to 'preview', so dependency updates are released like every other change.
+  #          'target-branch' in dependabot.yml covers version updates only: GitHub always opens security updates
+  #          against the default branch.
+  # Note:    Uses the built-in token because Dependabot runs don't receive repository secrets. Nothing from the PR is
+  #          checked out or run, and the PR still has to be reviewed and merged by hand.
+  # --------------------------------------------------------------------------------------------------------------------
+  retarget:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Retarget Dependabot PR to Preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" -f base=preview --silent
+          echo "Retargeted PR #$PR_NUMBER to 'preview'."
