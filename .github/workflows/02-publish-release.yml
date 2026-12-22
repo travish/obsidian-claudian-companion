@@ -37,7 +37,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.event.pull_request.merge_commit_sha }}
 
@@ -92,7 +92,7 @@ jobs:
       release_created: ${{ steps.publish-release.outputs.release_created }}
       tag_name: ${{ steps.publish-release.outputs.tag_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -128,7 +128,7 @@ jobs:
       # Note: Unlike the build workflow, 'skip-github-release' is NOT set,
       #       enabling the creation of the release artifacts.
       # ----------------------------------------------------------------------------------------------------------------
-      - uses: googleapis/release-please-action@v4
+      - uses: googleapis/release-please-action@v5
         id: publish-release
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
