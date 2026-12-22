@@ -87,53 +87,9 @@ jobs:
     needs: build
     # Run only for PRs managed by the release-please bot.
     if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--') && github.event.pull_request.merged == true
-    runs-on: ubuntu-latest
-    outputs:
-      release_created: ${{ steps.publish-release.outputs.release_created }}
-      tag_name: ${{ steps.publish-release.outputs.tag_name }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Fetch Tags
-        run: git fetch --tags origin
-
-      # ----------------------------------------------------------------------------------------------------------------
-      # Step: Publish only the release that was built
-      # Purpose: release-please publishes every merged Release PR that is still untagged, but the
-      #          build job above validated only this one. If an earlier Release PR is still
-      #          pending (for example because its build failed), stop rather than publish it
-      #          unchecked and without its plugin files. release-please itself refuses to open a
-      #          new Release PR while one is pending, so this is a safeguard.
-      # ----------------------------------------------------------------------------------------------------------------
-      - name: Check for other pending releases
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-          THIS_PR: ${{ github.event.pull_request.number }}
-        run: |
-          OTHERS=$(gh pr list --state merged --base main --label "autorelease: pending" --json number \
-            --jq "[.[].number | select(. != $THIS_PR)] | map(\"#\" + tostring) | join(\", \")")
-          if [ -n "$OTHERS" ]; then
-            echo "::error::Other merged Release PRs are still unpublished ($OTHERS). Publish or close them first; this run only validated #$THIS_PR."
-            exit 1
-          fi
-
-      # ----------------------------------------------------------------------------------------------------------------
-      # Step: Release Please Action
-      # Purpose:
-      #   1. Analyzes the current state of the 'main' branch.
-      #   2. Detects that the version bump and changelog update have been merged.
-      #   3. Creates the actual GitHub Release and Git Tag (e.g., 1.0.0, with no 'v').
-      # Note: Unlike the build workflow, 'skip-github-release' is NOT set,
-      #       enabling the creation of the release artifacts.
-      # ----------------------------------------------------------------------------------------------------------------
-      - uses: googleapis/release-please-action@v5
-        id: publish-release
-        with:
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-          # Release PRs come only from the build workflow on 'preview'.
-          skip-github-pull-request: true
+    uses: travish/git-flow/.github/workflows/shared-publish-release.yml@4.1.0
+    secrets:
+      RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
 
   # --------------------------------------------------------------------------------------------------------------------
   # Job: upload-assets
