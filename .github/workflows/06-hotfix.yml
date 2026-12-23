@@ -1,0 +1,20 @@
+# 06-hotfix.yml
+# ----------------------------------------------------------------------------------------------------------------------
+name: hotfix
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened, closed]
+    branches:
+      - main
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  hotfix:
+    uses: travish/git-flow/.github/workflows/shared-hotfix.yml@4.4.0
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
