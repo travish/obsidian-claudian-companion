@@ -14,4 +14,4 @@ permissions:
 
 jobs:
   retarget:
-    uses: travish/git-flow/.github/workflows/shared-retarget-dependabot.yml@4.4.0
+    uses: travish/git-flow/.github/workflows/shared-retarget-dependabot.yml@4.5.0

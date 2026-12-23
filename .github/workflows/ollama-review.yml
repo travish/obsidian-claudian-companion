@@ -14,6 +14,7 @@ permissions:
 
 jobs:
   ollama-review:
-    uses: travish/git-flow/.github/workflows/shared-ollama-review.yml@4.4.0
+    uses: travish/git-flow/.github/workflows/shared-ollama-review.yml@4.5.0
     secrets:
       OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+      OLLAMA_REVIEWER_KEY: ${{ secrets.OLLAMA_REVIEWER_KEY }}
