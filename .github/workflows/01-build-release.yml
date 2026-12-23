@@ -14,6 +14,6 @@ permissions:
 
 jobs:
   build-release:
-    uses: travish/git-flow/.github/workflows/shared-build-release.yml@4.3.2
+    uses: travish/git-flow/.github/workflows/shared-build-release.yml@4.4.0
     secrets:
       RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
