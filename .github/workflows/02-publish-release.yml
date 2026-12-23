@@ -87,7 +87,7 @@ jobs:
     needs: build
     # Run only for PRs managed by the release-please bot.
     if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--') && github.event.pull_request.merged == true
-    uses: travish/git-flow/.github/workflows/shared-publish-release.yml@4.7.0
+    uses: travish/git-flow/.github/workflows/shared-publish-release.yml@4.7.1
     secrets:
       RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
 
