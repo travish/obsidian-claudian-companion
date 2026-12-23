@@ -14,6 +14,6 @@ permissions:
 
 jobs:
   gemini-review:
-    uses: travish/git-flow/.github/workflows/shared-gemini-review.yml@4.3.2
+    uses: travish/git-flow/.github/workflows/shared-gemini-review.yml@4.4.0
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
