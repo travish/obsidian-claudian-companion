@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   hotfix:
-    uses: travish/git-flow/.github/workflows/shared-hotfix.yml@4.7.0
+    uses: travish/git-flow/.github/workflows/shared-hotfix.yml@4.7.1
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       CLAUDE_REVIEWER_KEY: ${{ secrets.CLAUDE_REVIEWER_KEY }}

@@ -17,6 +17,6 @@ permissions:
 
 jobs:
   sync-release:
-    uses: travish/git-flow/.github/workflows/shared-sync-release.yml@4.7.0
+    uses: travish/git-flow/.github/workflows/shared-sync-release.yml@4.7.1
     secrets:
       RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
