@@ -12,4 +12,4 @@ permissions:
 
 jobs:
   delete-merged-branch:
-    uses: travish/git-flow/.github/workflows/shared-delete-merged-branch.yml@4.2.0
+    uses: travish/git-flow/.github/workflows/shared-delete-merged-branch.yml@4.3.0
