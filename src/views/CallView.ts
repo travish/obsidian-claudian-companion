@@ -614,6 +614,8 @@ export class CallView extends ItemView {
 		const req = ++this.replayRequest;
 		this.replayLoading = true;
 		this.endReplay();
+		// Redraw the header now: its Replay button turns disabled, so clicks can't start another load.
+		this.render();
 		this.replayMessage("Loading the session…");
 		try {
 			const m = v.model;
