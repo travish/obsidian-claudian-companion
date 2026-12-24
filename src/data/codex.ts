@@ -660,6 +660,14 @@ export class CodexTranslator {
 	}
 
 	/**
+	 * The thread is in the current format (it has `item_completed` events): its raw calls repeat items,
+	 * so they aren't shown. Known from the head or tail of a long thread before any item is translated.
+	 */
+	useItems(): void {
+		this.items = true;
+	}
+
+	/**
 	 * Learn the state left by records that won't be shown (those before the part of a long thread that
 	 * is read): the format, the model, open calls and whether a turn is open. Returns the records that
 	 * carry that state over (the last turn start or end).
@@ -1007,6 +1015,41 @@ async function readBytes(path: string, at: number, length: number): Promise<Buff
 export const PRIME_BYTES = 2 * 1024 * 1024;
 /** How much of a long thread's start is looked at for its first prompt. */
 export const CODEX_HEAD_BYTES = 1024 * 1024;
+/**
+ * How far before the primed part a long thread is searched for the turn it is in, when that part has
+ * no turn start or end (a turn of many megabytes). A turn that started further back isn't seen as open.
+ */
+export const TURN_SCAN_BYTES = 64 * 1024 * 1024;
+
+const TURN_EVENT = /"type":\s*"(task_started|turn_started|task_complete|turn_complete|turn_aborted)"/;
+const TURN_CONTEXT = /"type":\s*"turn_context"/;
+const ITEM_EVENT = /"type":\s*"item_completed"/;
+
+/**
+ * The last turn start or end, and the last turn context, before `end`: searched backwards in steps of
+ * `PRIME_BYTES`, up to `limit` bytes. Returns their lines in file order ([] when none is found).
+ */
+async function turnBefore(path: string, end: number, limit = TURN_SCAN_BYTES): Promise<string[]> {
+	let turn: string | undefined;
+	let context: string | undefined;
+	for (let to = end; to > 0 && end - to < limit && !(turn && context); to -= PRIME_BYTES) {
+		const lines = await readLines(path, Math.max(0, to - PRIME_BYTES), to);
+		for (let i = lines.length - 1; i >= 0 && !(turn && context); i--) {
+			if (!turn && TURN_EVENT.test(lines[i])) turn = lines[i];
+			else if (!context && TURN_CONTEXT.test(lines[i])) context = lines[i];
+		}
+		if (turn) break; // the turn's own context, if any, comes after its start
+	}
+	// Either way the context is the latest model known before the primed part; keep file order.
+	return [turn, context].filter((l): l is string => !!l).sort((a, b) => recordTime(a) - recordTime(b));
+}
+
+/** A JSONL line's timestamp, for ordering (0 when it has none). */
+function recordTime(line: string): number {
+	const m = /"timestamp":\s*"([^"]+)"/.exec(line);
+	const t = m ? Date.parse(m[1]) : NaN;
+	return Number.isFinite(t) ? t : 0;
+}
 
 /**
  * New records of one thread, translated. A plain file is followed like a Claude transcript (read
@@ -1096,10 +1139,19 @@ export class CodexThreadReader {
 		// A long thread is read from its tail. Read what the skipped part says first (all reads before
 		// anything changes, so a failed one is simply retried): the state it leaves, and the first prompt.
 		// `start + 1`: a line starting exactly at `start` is one the tail drops as possibly partial.
-		const primeLines = !this.primed && start > 0 ? await readLines(this.file.path, Math.max(0, start - PRIME_BYTES), start + 1) : undefined;
+		const primeFrom = Math.max(0, start - PRIME_BYTES);
+		let primeLines = !this.primed && start > 0 ? await readLines(this.file.path, primeFrom, start + 1) : undefined;
 		const headLines = !this.headRead && start > 0 ? await readLines(this.file.path, 0, Math.min(CODEX_HEAD_BYTES, start + 1)) : undefined;
+		// A turn longer than the primed part started further back: find it, so an open turn is still seen.
+		if (primeLines && primeFrom > 0 && !primeLines.some((l) => TURN_EVENT.test(l))) {
+			primeLines = [...(await turnBefore(this.file.path, primeFrom)), ...primeLines];
+		}
 		let n = 0;
 		if (primeLines) {
+			// The format, from anywhere it shows: otherwise raw calls before the tail's first item are shown
+			// as calls of their own (doubling commands, and raising false permission alerts while they run).
+			const items = (lines: string[] | undefined) => !!lines?.some((l) => ITEM_EVENT.test(l));
+			if (items(headLines) || items(primeLines) || this.pending.some((r) => (r as Rec)?.payload?.type === "item_completed")) this.translator.useItems();
 			for (const r of this.translator.prime(parseLines(primeLines))) apply(r), n++;
 		}
 		this.primed = true;

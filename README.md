@@ -165,7 +165,7 @@ Sessions of OpenAI's Codex (the CLI, the IDE extension, or Claudian running Code
 - **Where:** Codex keeps a file per thread under `~/.codex/sessions/YYYY/MM/DD/` (or `$CODEX_HOME`), compressed to `.jsonl.zst` once the thread is no longer in use. Compressed threads are read too.
 - **Which:** threads whose working folder is the vault (or a folder in it), or every thread with *show every project*. Thread names come from Codex's `session_index.jsonl`.
 - **Sub-agents:** threads Codex starts for sub-agents appear as sub-agents of the thread that started them, named after their task.
-- **What is shown:** commands as Bash, file changes as Edit or Write, MCP tools under their own names, the plan (`update_plan`) as a to-do list, and questions Codex asks as *Needs you*. A session counts as *Working* while Codex says its turn is open, since Codex writes a command only once it finishes. The context gauge uses the window Codex reports.
+- **What is shown:** commands as Bash, file changes as Edit or Write, MCP tools under their own names, the plan (`update_plan`) as a to-do list, and questions Codex asks as *Needs you*. A session counts as *Working* while Codex says its turn is open, since Codex writes a command only once it finishes. In a very long thread, read from its end, a turn that started more than about 64 MB earlier isn't seen. The context gauge uses the window Codex reports.
 - **Settings:** *Show Codex sessions* (on by default when Codex's folder exists) and *Codex folder*.
 
 ## Credits

@@ -636,6 +636,59 @@ describe("Codex: sessions in the store", () => {
 		expect(m.tools.has("codex-s/k")).toBe(false);
 	});
 
+	describe("a long thread whose skipped part has no item or turn event (#77)", () => {
+		/** A thread of `fillerBytes` of raw records (no items, no turn events) between its start and its tail. */
+		function longThread(vault: string, day: string, id: string, tail: Record<string, unknown>[], fillerBytes = INITIAL_TAIL_BYTES + 3 * 1024 * 1024) {
+			const now = Date.now();
+			const tAt = (s: number) => new Date(now - 60_000 + s * 1000).toISOString();
+			const filler = (i: number) => ({ timestamp: tAt(2), type: "response_item", payload: { type: "reasoning", encrypted_content: "x".repeat(4000) + i } });
+			const lines = [
+				{ ...meta(vault), timestamp: tAt(0), payload: { ...meta(vault).payload, timestamp: tAt(0) } },
+				{ timestamp: tAt(0), type: "turn_context", payload: { model: "gpt-6-luna" } },
+				{ timestamp: tAt(0), type: "event_msg", payload: { type: "task_started" } },
+				// As in real threads, the first prompt is an item near the start: the only one before the tail.
+				{ timestamp: tAt(1), type: "event_msg", payload: { type: "item_completed", item: { type: "UserMessage", id: "u", content: [{ type: "text", text: "Go" }] } } },
+				...Array.from({ length: Math.ceil(fillerBytes / 4000) }, (_, i) => filler(i)),
+				...tail.map((r) => ({ ...r, timestamp: tAt(Number(r.timestamp)) })),
+			];
+			writeFileSync(join(day, `rollout-2026-12-19T14-00-00-${id}.jsonl`), jsonl(lines));
+			return now;
+		}
+		const wrapper = { timestamp: 50, type: "response_item", payload: { type: "custom_tool_call", call_id: "w1", name: "exec", input: "run" } };
+		const command = { timestamp: 51, type: "event_msg", payload: { type: "item_completed", item: { type: "CommandExecution", id: "c9", command: "ls", aggregated_output: "", exit_code: 0, status: "completed" } } };
+		const output = { timestamp: 51, type: "response_item", payload: { type: "custom_tool_call_output", call_id: "w1", output: "done" } };
+
+		it("shows a command once, not also its raw wrapper", async () => {
+			const { home, vault, day } = codexHome();
+			longThread(vault, day, ID(7), [wrapper, command, output]);
+			const s = store(home, vault);
+			await s.poll();
+			expect([...s.get(ID(7))!.model.tools.values()].map((c) => c.name)).toEqual(["Bash"]);
+		});
+
+		it("doesn't raise a permission alert for a raw wrapper still running", async () => {
+			const { home, vault, day } = codexHome();
+			// The wrapper ran 50 s ago and its command hasn't finished: no item, no output yet.
+			longThread(vault, day, ID(8), [{ ...wrapper, timestamp: 10 }]);
+			const s = store(home, vault);
+			await s.poll();
+			const v = s.get(ID(8))!;
+			expect(v.model.tools.size).toBe(0);
+			expect(v.state).not.toBe("needs-you");
+		});
+
+		it("still sees a turn opened before the primed part as open", async () => {
+			const { home, vault, day } = codexHome();
+			longThread(vault, day, ID(9), [{ timestamp: 55, type: "event_msg", payload: { type: "item_completed", item: { type: "AgentMessage", id: "a", phase: "commentary", content: [{ type: "text", text: "Still going" }] } } }]);
+			const s = store(home, vault);
+			await s.poll();
+			const v = s.get(ID(9))!;
+			expect(v.model.agents.get("main")!.turnOpen).toBe(true);
+			expect(v.model.model).toBe("gpt-6-luna");
+			expect(v.state).toBe("working");
+		});
+	});
+
 	it("reads no Codex sessions when they are turned off", async () => {
 		const { home, vault } = codexHome();
 		const s = store(home, vault, false);
