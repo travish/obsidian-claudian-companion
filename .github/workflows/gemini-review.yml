@@ -1,0 +1,20 @@
+# gemini-review.yml
+# ----------------------------------------------------------------------------------------------------------------------
+name: Gemini Review
+
+on:
+  pull_request:
+    types: [labeled]
+    branches:
+      - preview
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  gemini-review:
+    uses: travish/git-flow/.github/workflows/shared-gemini-review.yml@4.7.1
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_REVIEWER_KEY: ${{ secrets.GEMINI_REVIEWER_KEY }}
