@@ -7,6 +7,7 @@ import { DEFAULT_CLASSIFY } from "../src/data/state";
 import { DEFAULT_TEXT_LIMITS } from "../src/data/types";
 import {
 	GAP_CAP_MS,
+	HistorySet,
 	ReplayPlayer,
 	ReplaySource,
 	ReplayTooLarge,
@@ -184,6 +185,67 @@ describe("ReplayPlayer", () => {
 		const p = new ReplayPlayer(buildTimeline(src(session())), init);
 		expect(replayView(p, 1000, DEFAULT_CLASSIFY).state).toBe("working");
 		expect(replayView(p, p.timeline.duration, DEFAULT_CLASSIFY).state).toBe("waiting");
+	});
+});
+
+describe("HistorySet", () => {
+	it("copies share the history and see only the ids added before them", () => {
+		const a = new HistorySet().add("x").add("y");
+		const b = a.fork();
+		a.add("z");
+		expect([a.has("z"), b.has("z"), b.has("y"), b.size, a.size]).toEqual([true, false, true, 2, 3]);
+		// Replaying the same steps from the copy follows the history.
+		b.add("z");
+		expect([...b]).toEqual(["x", "y", "z"]);
+	});
+
+	it("keeps a set of its own when a copy adds a different id", () => {
+		const a = new HistorySet().add("x").add("y");
+		const b = a.fork();
+		a.add("z");
+		b.add("w");
+		expect([b.has("w"), b.has("z"), a.has("w"), b.size]).toEqual([true, false, false, 3]);
+		expect([...b]).toEqual(["x", "y", "w"]);
+		b.add("x");
+		expect(b.size).toBe(3);
+	});
+});
+
+describe("ReplayPlayer snapshots", () => {
+	/** `n` tool calls, each with its own message and tool id. */
+	function calls(n: number) {
+		const main: unknown[] = [user("Go", 0)];
+		for (let i = 1; i <= n; i++) main.push(toolUse("t" + i, "Bash", { command: "ls " + i }, i), toolResult("t" + i, i + 0.5));
+		return main;
+	}
+
+	it("share their message and tool ids instead of copying them", () => {
+		const main = calls(SNAPSHOT_EVERY * 2);
+		const p = new ReplayPlayer(buildTimeline(src(main)), init);
+		p.seek(p.timeline.duration);
+		const snaps = [...(p as unknown as { snapshots: Map<number, { seenToolIds: unknown; countedMessages: unknown }> }).snapshots.values()];
+		expect(snaps.length).toBeGreaterThan(2);
+		for (const s of snaps) {
+			expect(s.seenToolIds).toBeInstanceOf(HistorySet);
+			expect(s.countedMessages).toBeInstanceOf(HistorySet);
+		}
+		const live = liveModel(main);
+		expect(p.model.seenToolIds.size).toBe(live.seenToolIds.size);
+		expect(p.model.countedMessages.size).toBe(live.countedMessages.size);
+	});
+
+	it("rebuilds the same session after seeking back and forth", () => {
+		const main = calls(SNAPSHOT_EVERY * 2);
+		const p = new ReplayPlayer(buildTimeline(src(main)), init);
+		const end = p.timeline.duration;
+		const first = p.seek(end);
+		const firstTokens = JSON.stringify([...first.agents.values()].map((a) => [a.outputTokens, a.contextTokens]));
+		p.seek(end / 3);
+		p.seek(end / 4);
+		const again = p.seek(end);
+		expect(JSON.stringify([...again.agents.values()].map((a) => [a.outputTokens, a.contextTokens]))).toBe(firstTokens);
+		expect(again.seenToolIds.size).toBe(SNAPSHOT_EVERY * 2);
+		expect([...again.tools.values()].length).toBe([...first.tools.values()].length);
 	});
 });
 
