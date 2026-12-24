@@ -2,10 +2,15 @@ import { ItemView, WorkspaceLeaf, setIcon } from "obsidian";
 import type ClaudianCompanionPlugin from "../main";
 import { STATE_LABEL, STATE_ORDER, SessionState, SessionView } from "../data/types";
 import { relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
-import { BOARD_VIEW, CLAUDIAN_VIEW, renderIndicators, stateBadge } from "./shared";
+import { BOARD_VIEW, CLAUDIAN_VIEW, providerBadge, renderIndicators, stateBadge } from "./shared";
+import { boardTitle } from "../ui/StatusBar";
 
 export class BoardView extends ItemView {
 	private collapsed = new Set<SessionState>(["done"]);
+	/** Sessions of more than one agent (Claude and Codex) are on the board. */
+	private mixed = false;
+	/** The title last shown, to refresh the tab when it changes. */
+	private shownTitle: string | undefined;
 
 	constructor(leaf: WorkspaceLeaf, private plugin: ClaudianCompanionPlugin) {
 		super(leaf);
@@ -15,7 +20,7 @@ export class BoardView extends ItemView {
 		return BOARD_VIEW;
 	}
 	getDisplayText() {
-		return "Claude sessions";
+		return boardTitle(this.plugin.store);
 	}
 	getIcon() {
 		return "layout-list";
@@ -37,7 +42,11 @@ export class BoardView extends ItemView {
 		const views = store.sessions();
 
 		const header = root.createDiv({ cls: "cc-board-header" });
-		header.createEl("h4", { text: "Claude sessions" });
+		const title = boardTitle(this.plugin.store);
+		header.createEl("h4", { text: title });
+		// The tab's title follows when Codex sessions are turned on or off.
+		if (this.shownTitle !== undefined && this.shownTitle !== title) (this.leaf as unknown as { updateHeader?: () => void }).updateHeader?.();
+		this.shownTitle = title;
 		const actions = header.createDiv({ cls: "cc-actions" });
 		const callBtn = actions.createEl("button", { text: "Live call" });
 		callBtn.onclick = () => void this.plugin.openCall();
@@ -50,13 +59,15 @@ export class BoardView extends ItemView {
 		if (views.length === 0) {
 			root.createDiv({
 				cls: "cc-empty",
-				text: `No Claude sessions in the last ${this.plugin.settings.lookbackHours}h for ${
+				text: `No ${this.plugin.store.codexEnabled ? "agent" : "Claude"} sessions in the last ${this.plugin.settings.lookbackHours}h for ${
 					this.plugin.settings.allProjects ? "any project" : "this vault"
 				}. Start a chat in Claudian or run claude in the vault folder.`,
 			});
 			return;
 		}
 
+		// Name the agent on each card only once there's more than one kind on the board.
+		this.mixed = views.some((v) => v.model.provider === "codex") && views.some((v) => v.model.provider !== "codex");
 		for (const state of STATE_ORDER) {
 			const group = views.filter((v) => v.state === state);
 			if (!group.length) continue;
@@ -80,6 +91,7 @@ export class BoardView extends ItemView {
 		const card = parent.createDiv({ cls: `cc-card cc-state-border-${v.state}` });
 		card.onclick = () => void this.plugin.openCall(v.model.id);
 		const top = card.createDiv({ cls: "cc-card-top" });
+		if (this.mixed || v.model.provider === "codex") providerBadge(top, v.model.provider);
 		top.createSpan({ cls: "cc-card-title", text: sessionTitle(v) });
 		top.createSpan({ cls: "cc-card-time", text: relTime(v.model.lastActivity, now) });
 		const replay = top.createEl("button", { cls: "clickable-icon cc-card-replay", attr: { "aria-label": "Replay this session" } });

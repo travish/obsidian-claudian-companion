@@ -14,6 +14,13 @@ export interface Agent {
 	model?: string;
 	outputTokens: number;
 	contextTokens: number;
+	/**
+	 * The agent's turn is under way (Codex says when one starts and ends; see data/codex.ts). Its
+	 * commands are written only once done, so without this a long command would look like a pause.
+	 */
+	turnOpen?: boolean;
+	/** Context window the agent's transcript states (Codex does), used before any guess from the model name. */
+	contextWindow?: number;
 	firstActivity: number;
 	lastActivity: number;
 	finished: boolean;
@@ -112,9 +119,31 @@ export const DEFAULT_TEXT_LIMITS: TextLimits = { messageChars: 2000, resultChars
 export type TitleSource = "custom" | "ai" | "summary" | "live";
 export const TITLE_RANK: Record<TitleSource, number> = { live: 0, summary: 1, ai: 2, custom: 3 };
 
+/** A thread of a Codex session: the main one (agent "main") or a sub-agent's. */
+export interface CodexThread {
+	agentId: string;
+	path: string;
+	zst: boolean;
+	cwd?: string;
+	/** Sub-agents: when they were started (records before that are their parent's history). */
+	born?: number;
+	type?: string;
+	name?: string;
+	parentId?: string;
+}
+
+/** Which agent wrote the session: Claude Code (also through Claudian) or Codex. */
+export type Provider = "claude" | "codex";
+
 export interface SessionModel {
 	limits: TextLimits;
 	id: string;
+	/** Claude Code when unset. */
+	provider?: Provider;
+	/** Calls kept although their events were evicted (they were pending): pruned once they complete. */
+	evictedToolIds?: Set<string>;
+	/** Codex sessions: the files of the session's threads, the main one first (for replay and recaps). */
+	codexThreads?: CodexThread[];
 	file: string;
 	projectDir: string;
 	cwd?: string;
@@ -135,6 +164,11 @@ export interface SessionModel {
 	lastStopReason?: string | null;
 	/** Last text said by the main agent. */
 	lastSay?: string;
+	/**
+	 * False once the person typed a prompt after `lastSay`: a question in it has been answered, even if
+	 * the turn that follows ends without a new answer (an interrupted Codex turn).
+	 */
+	saidSincePrompt?: boolean;
 	/** Last prompt the person typed (clipped to the message limit). */
 	lastPrompt?: string;
 	/** message ids already counted for tokens (usage repeats across split records). */

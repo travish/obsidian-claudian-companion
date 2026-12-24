@@ -315,6 +315,7 @@ function endTask(model: SessionModel, id: string, t: number, status?: string, su
 	if (!model.events.some((e) => e.toolId === task.toolId)) {
 		model.tools.delete(task.toolId);
 		model.tasks.delete(id);
+		model.evictedToolIds?.delete(task.toolId);
 	}
 }
 
@@ -367,6 +368,20 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 			if (found) setTitle(model, found.title, found.source);
 			return;
 		}
+		case "model":
+			// The model in use, as soon as it is known (Codex's turn context): no conversational state changes.
+			if (typeof rec.model === "string" && rec.model) {
+				agent.model = rec.model;
+				if (isMain) model.model = rec.model;
+			}
+			return;
+		case "turn":
+			// A turn opening or closing (Codex records, translated in data/codex.ts). A sub-agent thread
+			// whose turn is over has finished, until it is given another.
+			agent.turnOpen = rec.open === true;
+			if (!isMain) agent.finished = !agent.turnOpen;
+			touch(model, agent, ts(rec));
+			return;
 		case "cost-state":
 			if (isMain && typeof rec.totalCostUSD === "number") model.costUSD = rec.totalCostUSD;
 			return;
@@ -431,6 +446,7 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 						if (isMain && call.name === "ExitPlanMode") planFromResult(model, extra, call.isError, call.end);
 						// Only once: a re-read result mustn't apply an edit twice.
 						else if (isMain && firstResult) planFromFileResult(model, call.name, call.input, call.isError, call.end);
+						pruneEvicted(model, call);
 					}
 				}
 			}
@@ -440,7 +456,10 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 		if (promptText) {
 			if (isMain && !model.firstPrompt) model.firstPrompt = promptText.slice(0, 200);
 			if (!isMain && agent.firstPrompt === undefined) agent.firstPrompt = clip(promptText, REPORT_CHARS);
-			if (isMain) model.lastPrompt = clip(promptText, model.limits.messageChars);
+			if (isMain) {
+				model.lastPrompt = clip(promptText, model.limits.messageChars);
+				model.saidSincePrompt = false;
+			}
 			pushEvent(model, { kind: "prompt", agentId, ts: t, text: clip(promptText, model.limits.messageChars) });
 		}
 		return;
@@ -456,6 +475,7 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 		model.countedMessages.add(agentId + msg.id);
 		agent.outputTokens += usage.output_tokens ?? 0;
 	}
+	if (usage && typeof usage.context_window === "number" && usage.context_window > 0) agent.contextWindow = usage.context_window;
 	if (usage) {
 		agent.contextTokens =
 			(usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
@@ -469,8 +489,10 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 	for (const block of msg.content as Rec[]) {
 		if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) {
 			const text = block.text.trim();
-			if (isMain) model.lastSay = text;
-			else agent.lastSay = clip(text, REPORT_CHARS);
+			if (isMain) {
+				model.lastSay = text;
+				model.saidSincePrompt = true;
+			} else agent.lastSay = clip(text, REPORT_CHARS);
 			pushEvent(model, { kind: "say", agentId, ts: t, text: clip(text, model.limits.messageChars) });
 		} else if (block?.type === "tool_use" && block.id) {
 			const call: ToolCall = {
@@ -496,6 +518,22 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 }
 
 /** Insert keeping events in timestamp order (sub-agent files are read after the main file). */
+/** A call whose event can go: finished, not a sub-agent's spawn, and not a background command still running. */
+function prunable(model: SessionModel, call: ToolCall): boolean {
+	return call.end !== undefined && !isAgentTool(call.name) && !runningTask(model, call);
+}
+
+/**
+ * Remove a call whose event was evicted while it was still pending, once it can go. (A sub-agent's
+ * older events can be evicted as soon as they arrive, when newer ones of another thread came first.)
+ */
+function pruneEvicted(model: SessionModel, call: ToolCall): void {
+	if (!model.evictedToolIds?.has(call.id) || !prunable(model, call)) return;
+	model.evictedToolIds.delete(call.id);
+	model.tools.delete(call.id);
+	if (call.taskId) model.tasks.delete(call.taskId);
+}
+
 function pushEvent(model: SessionModel, ev: SessionModel["events"][number]) {
 	const evs = model.events;
 	let i = evs.length;
@@ -508,9 +546,12 @@ function pushEvent(model: SessionModel, ev: SessionModel["events"][number]) {
 			const call = model.tools.get(d.toolId);
 			// Keep pending calls, calls that spawned sub-agents, and calls whose background command still
 			// runs (the shared screen shows its output); endTask removes the latter once it ends.
-			if (call && call.end !== undefined && !isAgentTool(call.name) && !runningTask(model, call)) {
+			if (call && prunable(model, call)) {
 				model.tools.delete(d.toolId);
 				if (call.taskId) model.tasks.delete(call.taskId); // a finished background command goes with its call
+			} else if (call) {
+				// Kept for now: pruned once it completes (see `pruneEvicted`).
+				(model.evictedToolIds ??= new Set()).add(d.toolId);
 			}
 		}
 	}
@@ -531,6 +572,8 @@ export interface SubagentMeta {
 	toolUseId?: string;
 	model?: string;
 	finished?: boolean;
+	/** The agent that started this one, when no spawn call says so (Codex sub-agent threads). */
+	parentId?: string;
 }
 
 export function registerSubagent(model: SessionModel, agentId: string, meta: SubagentMeta | undefined): Agent {
@@ -545,6 +588,7 @@ export function registerSubagent(model: SessionModel, agentId: string, meta: Sub
 		agent.spawnToolUseId = meta.toolUseId ?? agent.spawnToolUseId;
 		if (meta.model) agent.model = agent.model ?? meta.model;
 		if (meta.finished) agent.finished = true;
+		if (meta.parentId) agent.parentId = meta.parentId;
 	}
 	linkSubagent(model, agent);
 	return agent;

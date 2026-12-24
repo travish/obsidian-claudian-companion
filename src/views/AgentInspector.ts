@@ -96,7 +96,7 @@ export class AgentInspector {
 		stat("Started", d.startedAt ? new Date(d.startedAt).toLocaleTimeString() : "—");
 		this.durationEl = stat(d.running ? "Running for" : "Duration", d.durationMs !== undefined ? duration(d.durationMs) : "—");
 		stat("Output tokens", tokens(a.outputTokens));
-		const ctx = contextUsage(a.contextTokens, a.model, this.host.contextOverrides());
+		const ctx = contextUsage(a.contextTokens, a.model, this.host.contextOverrides(), a.contextWindow);
 		const ctxEl = stat("Context", ctx ? `${tokens(ctx.tokens)} of ${tokens(ctx.window)}` : "—");
 		if (ctx) {
 			ctxEl.setAttr("aria-label", contextLabel(ctx));
