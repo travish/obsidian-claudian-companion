@@ -108,10 +108,11 @@ export interface ContextUsage {
 	inferredLarge: boolean;
 }
 
-export function contextUsage(tokens: number, model: string | undefined, overrides?: Map<string, number>): ContextUsage | undefined {
+export function contextUsage(tokens: number, model: string | undefined, overrides?: Map<string, number>, stated?: number): ContextUsage | undefined {
 	if (!tokens || tokens <= 0) return undefined;
-	let window = contextWindow(model, overrides);
-	const overridden = !!model && !!overrides?.has(normalizeModel(model));
+	// An override wins, then the window the transcript states (Codex), then the guess from the model name.
+	const overridden = (!!model && !!overrides?.has(normalizeModel(model))) || (!!stated && stated > 0);
+	let window = model && overrides?.has(normalizeModel(model)) ? contextWindow(model, overrides) : stated && stated > 0 ? stated : contextWindow(model, overrides);
 	let inferredLarge = false;
 	// More context than the window allows means a larger window is in use (e.g. a 1M variant).
 	// An explicit override is trusted as-is.

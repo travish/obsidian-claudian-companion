@@ -2,7 +2,7 @@ import { posix, win32 } from "path";
 import { WINDOWS_PATH, vaultRelative } from "../data/paths";
 import type { ReplayEntry } from "../data/replay";
 import { resultText, userPromptText } from "../data/transcript";
-import { MAIN_AGENT, SessionModel } from "../data/types";
+import { MAIN_AGENT, Provider, SessionModel } from "../data/types";
 import { duration, tokens } from "../ui/format";
 
 type Rec = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -29,6 +29,8 @@ export interface RecapFile {
 export interface RecapData {
 	title: string;
 	sessionId: string;
+	/** Which agent ran the session. */
+	provider: Provider;
 	project?: string;
 	/** Clock time of the first and last record. */
 	start: number;
@@ -131,6 +133,7 @@ export function collectRecap(entries: readonly ReplayEntry[], model: SessionMode
 	return {
 		title,
 		sessionId: model.id,
+		provider: model.provider ?? "claude",
 		project: model.cwd,
 		start: entries.length ? entries[0].t : model.lastActivity,
 		end: entries.length ? entries[entries.length - 1].t : model.lastActivity,
@@ -239,6 +242,7 @@ export function recapProperties(d: RecapData, links: RecapLinker): Record<string
 		type: "claude-recap",
 		title: d.title,
 		session_id: d.sessionId,
+		provider: d.provider,
 	};
 	if (d.project) props.project = d.project;
 	props.started = localDateTime(d.start);

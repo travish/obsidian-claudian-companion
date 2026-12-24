@@ -3,6 +3,7 @@ import type ClaudianCompanionPlugin from "../main";
 import { NeedsYouTracker, inQuietHours } from "../data/needsYou";
 import { SessionView } from "../data/types";
 import { sessionTitle } from "./format";
+import { PROVIDER_LABEL } from "../views/shared";
 
 const NOTICE_MS = 12_000;
 
@@ -39,7 +40,7 @@ export class Notifier {
 
 		let button: HTMLButtonElement | undefined;
 		const frag = createFragment((f) => {
-			f.createEl("strong", { text: "Claude needs you" });
+			f.createEl("strong", { text: `${agentName(v)} needs you` });
 			f.createDiv({ text: title });
 			f.createDiv({ cls: "cc-notice-reason", text: reason });
 			// A real button so the action is reachable by keyboard (Tab + Enter/Space), not only by mouse.
@@ -59,7 +60,7 @@ export class Notifier {
 		// Desktop notification only when Obsidian isn't focused: in front of you, the notice is enough.
 		if (this.plugin.settings.notifyDesktop && (forceDesktop || !document.hasFocus()) && typeof Notification !== "undefined") {
 			try {
-				const n = new Notification(`Claude needs you: ${title}`, { body: reason, tag: `claudian-companion-${v.model.id}` });
+				const n = new Notification(`${agentName(v)} needs you: ${title}`, { body: reason, tag: `claudian-companion-${v.model.id}` });
 				n.onclick = open;
 			} catch (e) {
 				console.warn("[claudian-companion] desktop notification failed", e);
@@ -95,4 +96,9 @@ function focusWindow() {
 		/* not available */
 	}
 	window.focus();
+}
+
+/** Which agent is asking: Claude, or Codex for a Codex session. */
+export function agentName(v: SessionView): string {
+	return PROVIDER_LABEL[v.model.provider ?? "claude"];
 }

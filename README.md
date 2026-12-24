@@ -20,7 +20,7 @@ Claudian runs Claude Code through the Agent SDK, so every chat is written as a n
 - **Status bar**: live counts, which turn red when a session needs you.
 - **Notifications**: when a session starts needing you, a notice says which one and why (a question, a plan to approve, a likely permission prompt, or a turn that ended with a question). Click it, or use its **Open live call** button (reachable with the keyboard), to open that session in the live call. When Obsidian isn't the focused window you also get a desktop notification; clicking it brings Obsidian to the front, restoring it if minimized. Each session alerts once per wait, and quiet hours can silence alerts.
 
-CLI sessions started in the vault folder show up too.
+CLI sessions started in the vault folder show up too, and so do Codex sessions. See [Codex sessions](#codex-sessions).
 
 ## Commands
 
@@ -33,7 +33,7 @@ CLI sessions started in the vault folder show up too.
 
 ## Settings
 
-Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project, look-back window, follow newest session, idle threshold, refresh interval, status bar, lead agent name.
+Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project, show Codex sessions (on when Codex's folder exists), Codex folder (default `$CODEX_HOME` or `~/.codex`), look-back window, follow newest session, idle threshold, refresh interval, status bar, lead agent name.
 
 **Notifications:** on/off, desktop notifications (on), quiet hours (off; 22:00–07:00 by default), and a button to send a test notification.
 
@@ -105,6 +105,7 @@ The note's frontmatter works with Bases:
 type: claude-recap
 title: Tidy the inbox
 session_id: 5b91ab46-…
+provider: claude
 project: /path/to/project
 started: 2026-12-18T14:03:10
 ended: 2026-12-18T15:20:41
@@ -157,6 +158,16 @@ Branches flow `develop` → `preview` → `main`. Work branches start from `deve
 - Pull requests into `preview` need passing tests, a build and a conventional-commit title. Claude reviews each one, and the `ollama-review` label asks for a second opinion.
 - `versions.json` maps a plugin version to the oldest Obsidian version it supports. Obsidian reads it only for apps older than `minAppVersion`, so add an entry only when `minAppVersion` changes.
 
+## Codex sessions
+
+Sessions of OpenAI's Codex (the CLI, the IDE extension, or Claudian running Codex) appear on the board next to Claude's, with a **Codex** badge; once both kinds are on the board, Claude's cards get a **Claude** badge too. They work like Claude sessions: the live call, the inspector, replay and recaps.
+
+- **Where:** Codex keeps a file per thread under `~/.codex/sessions/YYYY/MM/DD/` (or `$CODEX_HOME`), compressed to `.jsonl.zst` once the thread is no longer in use. Compressed threads are read too.
+- **Which:** threads whose working folder is the vault (or a folder in it), or every thread with *show every project*. Thread names come from Codex's `session_index.jsonl`.
+- **Sub-agents:** threads Codex starts for sub-agents appear as sub-agents of the thread that started them, named after their task.
+- **What is shown:** commands as Bash, file changes as Edit or Write, MCP tools under their own names, the plan (`update_plan`) as a to-do list, and questions Codex asks as *Needs you*. A session counts as *Working* while Codex says its turn is open, since Codex writes a command only once it finishes. The context gauge uses the window Codex reports.
+- **Settings:** *Show Codex sessions* (on by default when Codex's folder exists) and *Codex folder*.
+
 ## Credits
 
-Inspired by [Agent Standup](https://github.com/Atoll92/agent-standup) (MIT) by DoubleGeste, a VS Code extension that shows Claude Code sessions as a live team call. This plugin is an independent rewrite for Obsidian. It uses none of Agent Standup's name, logo or character art, and is not affiliated with Agent Standup, Claudian or Anthropic.
+Inspired by [Agent Standup](https://github.com/Atoll92/agent-standup) (MIT) by DoubleGeste, a VS Code extension that shows Claude Code sessions as a live team call. This plugin is an independent rewrite for Obsidian. Reading Codex's session files follows Agent Standup's notes on their format. It uses none of Agent Standup's name, logo or character art, and is not affiliated with Agent Standup, Claudian or Anthropic.

@@ -8,12 +8,12 @@ import { OutputTail } from "../data/taskOutput";
 import { pendingTools } from "../data/state";
 import { isAgentTool, justEndedTaskCall } from "../data/transcript";
 import { duration, hue, relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
-import { CALL_VIEW, renderContextGauge, renderIndicators, stateBadge } from "./shared";
+import { CALL_VIEW, providerBadge, renderContextGauge, renderIndicators, stateBadge } from "./shared";
 import { contextUsage, overridesFrom } from "../data/models";
 import { AgentInspector } from "./AgentInspector";
 import { ScreenContext, callKey, renderTestSummary, renderToolBody } from "./screen";
 import { testSummary } from "../data/testSummary";
-import { GAP_CAP_MS, REPLAY_SPEEDS, ReplayMarker, ReplayPlayer, ReplayTooLarge, buildTimeline, loadReplaySource, replayView, stepMarker } from "../data/replay";
+import { GAP_CAP_MS, REPLAY_SPEEDS, ReplayMarker, ReplayPlayer, ReplayTooLarge, buildTimeline, loadSessionSource, replayView, stepMarker } from "../data/replay";
 import { morphChildren } from "./morph";
 import { vaultRelative } from "../data/paths";
 
@@ -314,6 +314,7 @@ export class CallView extends ItemView {
 		const info = h.createDiv({ cls: "cc-call-info" });
 		stateBadge(info, v.state, STATE_LABEL[v.state]);
 		// In replay, the title the session has now: early on, the transcript may not have one yet.
+		if (v.model.provider === "codex") providerBadge(info, v.model.provider);
 		info.createSpan({ cls: "cc-call-title", text: this.replay?.title ?? sessionTitle(v) });
 		const meta = h.createDiv({ cls: "cc-card-meta" });
 		meta.createSpan({ text: `⚡ ${tokens(sumTokens(v))}` });
@@ -385,7 +386,7 @@ export class CallView extends ItemView {
 		else status.setText(relTime(a.lastActivity, now));
 		const stats = body.createDiv({ cls: "cc-tile-stats cc-muted" });
 		stats.createSpan({ text: `⚡ ${tokens(a.outputTokens)}` });
-		const ctx = contextUsage(a.contextTokens, a.model, overridesFrom(this.plugin.settings.contextWindows));
+		const ctx = contextUsage(a.contextTokens, a.model, overridesFrom(this.plugin.settings.contextWindows), a.contextWindow);
 		if (ctx) renderContextGauge(stats, ctx);
 		if (a.model && !a.isMain) stats.createSpan({ text: a.model.replace(/^claude-/, "") });
 
@@ -616,7 +617,7 @@ export class CallView extends ItemView {
 		this.replayMessage("Loading the session…");
 		try {
 			const m = v.model;
-			const source = await loadReplaySource(m.file, m.projectDir, m.id);
+			const source = await loadSessionSource(m);
 			// Another session was picked, another replay started, or the view closed meanwhile.
 			if (req !== this.replayRequest) return;
 			const timeline = buildTimeline(source);
@@ -628,6 +629,7 @@ export class CallView extends ItemView {
 			const s = this.plugin.settings;
 			const player = new ReplayPlayer(timeline, {
 				id: m.id,
+				provider: m.provider,
 				file: m.file,
 				projectDir: m.projectDir,
 				limits: { messageChars: s.storedMessageChars, resultChars: s.storedResultChars },
