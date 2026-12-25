@@ -1,5 +1,5 @@
 import type { App, TFile } from "obsidian";
-import { normalizePath } from "obsidian";
+import { normalizePath, parseYaml } from "obsidian";
 import { noteSessionId } from "./buildRecap";
 
 /**
@@ -22,7 +22,7 @@ export function rememberRecap(sessionId: string, file: TFile): void {
  * and those in the recap folder are read. A note elsewhere whose entry is out of date is still missed.
  */
 export async function findRecapNote(app: App, sessionId: string, folder: string | undefined): Promise<TFile | undefined> {
-	const holds = async (f: TFile) => noteSessionId(await app.vault.cachedRead(f)) === sessionId;
+	const holds = async (f: TFile) => noteSessionId(await app.vault.cachedRead(f), parseYaml) === sessionId;
 	// A note made since Obsidian started (wherever it was moved): the cache may not know its id yet,
 	// so its frontmatter is read from the file. If its id was changed or removed since, it's forgotten.
 	const recent = made.get(sessionId);
