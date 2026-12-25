@@ -143,6 +143,8 @@ npm run dev       # watch, redeploying on every rebuild
 
 `deploy` assumes the repo lives at `<vault>/.dev/obsidian-claudian-companion`; set `OBSIDIAN_PLUGIN_DIR` to deploy elsewhere.
 
+**Node types follow Obsidian.** `@types/node` matches the Node major version that Obsidian's Electron runs (24 today), so the types only allow what the plugin can use. Dependabot leaves its major version alone; change it by hand when Obsidian moves to a newer Node.
+
 ## Releasing
 
 Branches flow `develop` → `preview` → `main`. Work branches start from `develop` and merge into `preview` with conventional-commit messages.
