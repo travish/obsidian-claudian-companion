@@ -78,7 +78,7 @@ Claude Code keeps each plan in a Markdown file in `~/.claude/plans`, named `<wor
 
 The plugin shows the plan file when there is one, and re-reads it when it changes. It finds the file from the transcript, or by the session id in its name, which also covers plans from early in a very long session. Only Markdown files directly in the plans folder are read, and only for reading. Without a file, the plan text from the transcript is shown.
 
-*Save as note* creates a new note each time (`Title.md`, then `Title 2.md`…) and opens it. The frontmatter works with Bases:
+*Save as note* creates a new note each time (`Title.md`, then `Title 2.md`…) and opens it. Note names, for plans and recaps, leave out characters that file names and links can't hold, backticks and invisible characters, and a leading `=` or `$=`. So a template that puts the note's name in a code span can't turn a title into a Dataview query. The frontmatter works with Bases:
 
 ```yaml
 title: "Get the hotkeys into the menu"

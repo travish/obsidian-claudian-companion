@@ -176,6 +176,27 @@ describe("plan review follow-ups, round 2", () => {
 		expect(safeFileName("Auxiliary plan")).toBe("Auxiliary plan");
 	});
 
+	it("keeps code out of note names (recaps and plans): no backticks, no leading query sign", () => {
+		expect(safeFileName("$=dv.paragraph(42)", 80, "Recap")).toBe("dv.paragraph(42)");
+		expect(safeFileName("= this.file.name", 80, "Recap")).toBe("this.file.name");
+		expect(safeFileName("`$=dv.paragraph(42)`")).toBe("dv.paragraph(42)");
+		expect(safeFileName("  $= $=x")).toBe("x");
+		expect(safeFileName("..=x")).toBe("x");
+		expect(safeFileName("Fix `ls` output")).toBe("Fix ls output");
+		// Only a leading sign is a query; one later in the name is plain text.
+		expect(safeFileName("a = b")).toBe("a = b");
+		expect(safeFileName("Cost $= 5")).toBe("Cost $= 5");
+		expect(safeFileName("$=", 80, "Recap")).toBe("Recap");
+		// Invisible characters don't hide a sign, and aren't kept.
+		expect(safeFileName("\u200b$=x\u200d")).toBe("x");
+		expect(safeFileName("a\ufeffb")).toBe("ab");
+		for (const name of ["`=x`", "$=$=y", "=`=z`", "\u200b=x"]) {
+			const safe = safeFileName(name);
+			expect(safe, name).not.toContain("`");
+			expect(safe, name).not.toMatch(/^\$?=/);
+		}
+	});
+
 	it("notices a rewrite with the same text (a new modified time)", async () => {
 		const path = join(dir, "a-of-s1.md");
 		writeFileSync(path, "# Same");
