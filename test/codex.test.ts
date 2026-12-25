@@ -4,7 +4,7 @@ import { join } from "path";
 import { tmpdir } from "os";
 import * as zlib from "zlib";
 
-import { CodexThreadReader, CodexTooLarge, CodexTranslator, FULL_SCAN_MS, RolloutIndex, inVaultFolder, listRollouts, parseHead, readLines, readZstText, streamZstLines, typedText } from "../src/data/codex";
+import { CodexThreadReader, CodexTooLarge, CodexTranslator, FULL_SCAN_MS, RolloutIndex, forkStart, inVaultFolder, listRollouts, parseHead, readLines, readZstText, streamZstLines, typedText } from "../src/data/codex";
 import { ReplayTooLarge, loadCodexSource } from "../src/data/replay";
 import { agentName } from "../src/ui/Notifier";
 import { boardTitle } from "../src/ui/StatusBar";
@@ -482,6 +482,77 @@ describe("Codex: sessions in the store", () => {
 		const end = new ReplayPlayer(buildTimeline(await loadSessionSource(m)), { id: m.id, provider: m.provider, file: m.file, projectDir: m.projectDir, limits: m.limits, leadName: "Lead" });
 		const replayed = end.seek(end.timeline.duration);
 		expect([...replayed.tools.keys()].sort()).toEqual([...m.tools.keys()].sort());
+	});
+
+	it("marks a call Codex refused as malformed as failed, and keeps its retry open until answered", () => {
+		const q = (id: string, args: unknown) => raw(1, { type: "function_call", call_id: id, name: "request_user_input_async", arguments: JSON.stringify(args) });
+		const records = [
+			ev(0, { type: "task_started" }),
+			item(0.5, { type: "UserMessage", id: "u", content: [{ type: "text", text: "Ask me" }] }),
+			q("q1", { questions: [{ title: "Go on?", question: "x", options: ["yes", "no"] }] }),
+			raw(1, { type: "function_call_output", call_id: "q1", output: "failed to parse function arguments: unknown field `question`" }),
+			q("q2", { questions: [{ title: "Go on?", options: ["yes", "no"] }] }),
+			raw(1, { type: "function_call_output", call_id: "q2", output: '{"accepted":true}' }),
+		];
+		const m = model(records);
+		expect([...m.tools.values()].map((c) => [c.name, !!c.isError])).toEqual([
+			["AskUserQuestion", true],
+			["AskUserQuestion", false],
+		]);
+		// Accepted is not answered: the question waits for the person, who answers by typing.
+		expect([...m.tools.values()].map((c) => c.end === undefined)).toEqual([false, true]);
+		expect(classify(m, T0 + 20_000)).toBe("needs-you");
+		const answered = model([...records, item(25, { type: "UserMessage", id: "u2", content: [{ type: "text", text: "yes" }] })]);
+		expect([...answered.tools.values()].every((c) => c.end !== undefined)).toBe(true);
+	});
+
+	it("leaves out the parent's history a forked sub-agent starts with, though Codex stamps it with the fork's time", async () => {
+		const { home, vault, day } = codexHome();
+		// As Codex writes a fork: the parent's history copied just after the thread's start, then the
+		// sub-agent's own part from the line `subagent_history_start_ordinal` names.
+		const copy = [
+			ev(3.005, { type: "task_started" }),
+			raw(3.006, { type: "custom_tool_call", call_id: "w1", name: "exec", input: "list" }),
+			raw(3.006, { type: "function_call", call_id: "w2", name: "wait", arguments: "{}" }),
+			raw(3.007, { type: "function_call", call_id: "q1", name: "request_user_input_async", arguments: JSON.stringify({ questions: [{ title: "Go on?", options: ["yes", "no"] }] }) }),
+			item(3.007, { type: "Reasoning", id: "r1" }),
+			ev(3.008, { type: "turn_aborted" }),
+		];
+		const own = [
+			ev(3.08, { type: "thread_settings_applied" }),
+			ev(3.09, { type: "task_started" }),
+			// Before the sub-agent's first item of its own: its format comes from the copy.
+			raw(3.1, { type: "custom_tool_call", call_id: "w3", name: "exec", input: "read" }),
+			item(4, { type: "CommandExecution", id: "c9", command: "cat scratch.md", aggregated_output: "- a", exit_code: 0, status: "completed" }),
+			ev(4.5, { type: "task_complete" }),
+		];
+		writeFileSync(
+			join(day, `rollout-2026-12-19T10-01-00-${ID(2)}.jsonl`),
+			jsonl([
+				meta(vault, {
+					timestamp: at(3),
+					subagent_history_start_ordinal: 1 + copy.length,
+					source: { subagent: { thread_spawn: { parent_thread_id: ID(1), agent_path: "/root/count" } } },
+				}),
+				...copy,
+				...own,
+			]),
+		);
+		const s = store(home, vault);
+		await s.poll();
+		const m = s.get(ID(1))!.model;
+		const sub = [...m.tools.values()].filter((c) => c.agentId === `codex-${ID(2)}`);
+		expect(sub.map((c) => c.name)).toEqual(["Bash"]);
+		expect(m.agents.get(`codex-${ID(2)}`)?.finished).toBe(true);
+	});
+
+	it("reads the time a forked sub-agent's own part starts", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "cc-fork-"));
+		const f = join(dir, "t.jsonl");
+		writeFileSync(f, jsonl([meta("/v"), ev(1, { type: "a" }), ev(2, { type: "b" }), { type: "no-time" }]));
+		expect([await forkStart(f, false, 2), await forkStart(f, false, 9)]).toEqual([T0 + 2000, undefined]);
+		expect(await forkStart(f, false, 3)).toBeNaN();
+		rmSync(dir, { recursive: true, force: true });
 	});
 
 	it("leaves a sub-agent thread that can't be decoded out of replay and recaps", async () => {

@@ -13,6 +13,7 @@ import {
 	RolloutFile,
 	RolloutIndex,
 	codexMeta,
+	forkStart,
 	inVaultFolder,
 	parseHead,
 	parseThreadNames,
@@ -270,6 +271,20 @@ export class SessionStore extends Events {
 			if (!(e instanceof CodexDataError)) throw e;
 			this.codexBadHeads.set(f.path, sig);
 			return undefined;
+		}
+		if (head?.ownFromLine !== undefined) {
+			// A forked sub-agent: its own part starts after a copy of its parent's history.
+			let own: number | undefined;
+			try {
+				own = await forkStart(f.path, f.zst, head.ownFromLine);
+			} catch (e) {
+				if (isMissing(e)) return undefined;
+				if (!(e instanceof CodexDataError)) throw e;
+			}
+			// Not written yet: try again on the next poll, rather than show the copy as its own.
+			if (own === undefined) return undefined;
+			// A line without a time: the thread's start is all there is.
+			if (Number.isFinite(own)) head.born = own;
 		}
 		if (head) this.codexHeads.set(f.path, head);
 		return head;

@@ -232,6 +232,12 @@ export interface CodexHead {
 	started?: number;
 	/** When a sub-agent was started: a forked thread may carry its parent's history before that. */
 	born?: number;
+	/**
+	 * A forked sub-agent: the line (counted from 0, the `session_meta` line) where its own part starts,
+	 * after the copy of its parent's history. Codex stamps the copy with the time of the fork, so
+	 * `born` is set from this line's time (see `forkStart`), not from the thread's start.
+	 */
+	ownFromLine?: number;
 	nickname?: string;
 	role?: string;
 	task?: string;
@@ -259,8 +265,62 @@ export function parseHead(line: string): CodexHead | undefined {
 		head.nickname = str(p.agent_nickname ?? spawn.agent_nickname);
 		head.role = str(p.agent_role ?? spawn.agent_role);
 		head.task = str(String(spawn.agent_path ?? "").split("/").pop());
+		const own = Number(p.subagent_history_start_ordinal);
+		if (Number.isInteger(own) && own > 0) head.ownFromLine = own;
 	}
 	return head;
+}
+
+/**
+ * When a forked sub-agent's own part starts: the time of line `line` of its file (see
+ * `CodexHead.ownFromLine`). Undefined when the file doesn't have that line yet; NaN when it has no time.
+ */
+export async function forkStart(path: string, zst: boolean, line: number): Promise<number | undefined> {
+	let found: string | undefined;
+	if (zst) {
+		let n = 0;
+		await streamZstLines(path, (l) => {
+			if (n++ === line) found = l;
+		});
+	} else {
+		const fh = await fsp.open(path, "r");
+		try {
+			const decoder = new StringDecoder("utf8");
+			let n = 0;
+			let rest = "";
+			const buf = Buffer.alloc(256 * 1024);
+			for (let pos = 0; found === undefined; ) {
+				const { bytesRead } = await fh.read(buf, 0, buf.length, pos);
+				if (!bytesRead) break;
+				pos += bytesRead;
+				const parts = (rest + decoder.write(buf.subarray(0, bytesRead))).split("\n");
+				rest = parts.pop()!;
+				for (const l of parts) if (n++ === line) {
+					found = l;
+					break;
+				}
+			}
+		} finally {
+			await fh.close();
+		}
+	}
+	if (found === undefined) return undefined;
+	try {
+		return Date.parse(JSON.parse(found)?.timestamp);
+	} catch {
+		return NaN;
+	}
+}
+
+/** An output saying only that a call was accepted (`{"accepted":true}`), not what came of it. */
+function isAccepted(output: unknown): boolean {
+	if (typeof output !== "string" || !output.trimStart().startsWith("{")) return false;
+	try {
+		const j = JSON.parse(output);
+		return !!j && typeof j === "object" && j.accepted === true && Object.keys(j).length === 1;
+	} catch {
+		return false;
+	}
 }
 
 /** The first line of a file, up to `max` bytes ("" when it isn't whole yet). */
@@ -709,7 +769,11 @@ export class CodexTranslator {
 		if (!r || typeof r !== "object") return [];
 		if (r.type !== "event_msg" && r.type !== "response_item" && r.type !== "turn_context") return [];
 		const parsed = Date.parse(r.timestamp);
-		if (this.born && Number.isFinite(parsed) && parsed < this.born) return [];
+		if (this.born && Number.isFinite(parsed) && parsed < this.born) {
+			// The parent's history, not shown; it still says which format the thread uses.
+			if (r.payload?.type === "item_completed") this.items = true;
+			return [];
+		}
 		// A line without a time takes the last one: the lines of a file are in order.
 		const t = Math.max(Number.isFinite(parsed) ? parsed : 0, this.lastTs);
 		this.lastTs = t;
@@ -873,6 +937,8 @@ export class CodexTranslator {
 			}
 			// Only calls emitted here take an output (in the current format, the item already carried it).
 			if (!this.open.has(this.key(id))) return [];
+			// An asynchronous question is accepted at once: it's answered by what the person types next.
+			if (this.open.get(this.key(id)) === "AskUserQuestion" && isAccepted(p.output)) return [];
 			let text: unknown = p.output;
 			let err = false;
 			if (typeof text === "string" && text[0] === "{") {
@@ -888,6 +954,9 @@ export class CodexTranslator {
 			} else if (text && typeof text === "object" && !Array.isArray(text)) {
 				err = (text as Rec).success === false;
 				text = (text as Rec).content ?? "";
+			} else if (typeof text === "string" && /^failed to parse function arguments\b/.test(text)) {
+				// Codex refused the call as written (the model retries): it never ran, nor asked anything.
+				err = true;
 			}
 			result(id, resultContent(text), err);
 			for (let i = 1; i < (this.fanOut.get(id) ?? 0); i++) result(`${id}:${i}`, "", err);
