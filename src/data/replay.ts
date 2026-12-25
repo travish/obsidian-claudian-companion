@@ -17,8 +17,8 @@ export const GAP_CAP_MS = 5_000;
 /** A snapshot of the rebuilt session is kept every this many records (or more, see MAX_SNAPSHOTS), to make seeking cheap. */
 export const SNAPSHOT_EVERY = 500;
 /**
- * At most this many snapshots per session: each holds every message and tool id seen so far, so
- * on long sessions they are spaced further apart rather than piling up.
+ * At most this many snapshots per session: each is a copy of the session (its message and tool ids
+ * are shared, see HistorySet), so on long sessions they are spaced further apart rather than piling up.
  */
 export const MAX_SNAPSHOTS = 40;
 /** Sessions whose transcripts add up to more than this aren't replayed (they are held in memory). */
@@ -311,6 +311,92 @@ export interface ReplayInit {
 	leadName: string;
 }
 
+/** Ids in the order a replay first added them, shared by its snapshots. */
+interface IdHistory {
+	ids: string[];
+	at: Map<string, number>;
+}
+
+/**
+ * A set of ids that only grows, as a session's `countedMessages` and `seenToolIds` do. Its ids are kept
+ * once, in a history shared by every snapshot of a replay: each copy holds only how many of them it
+ * has, so 40 snapshots of a long session don't each copy every id seen so far. Replaying from a
+ * snapshot adds the same ids in the same order, so copies stay prefixes of the history; one that adds
+ * a different id falls back to a set of its own, and stays correct.
+ */
+export class HistorySet {
+	private own?: Set<string>;
+
+	constructor(
+		private readonly history: IdHistory = { ids: [], at: new Map() },
+		private n = 0,
+	) {}
+
+	has(id: string): boolean {
+		if (this.own) return this.own.has(id);
+		const i = this.history.at.get(id);
+		return i !== undefined && i < this.n;
+	}
+
+	add(id: string): this {
+		if (this.own) {
+			this.own.add(id);
+			return this;
+		}
+		const { ids, at } = this.history;
+		const i = at.get(id);
+		if (i !== undefined && i < this.n) return this;
+		if (i === this.n) this.n++; // the next id of the history: replaying steps taken before
+		else if (i === undefined && this.n === ids.length) {
+			at.set(id, ids.length);
+			ids.push(id);
+			this.n++;
+		} else {
+			// Not the history's next id: keep a set of its own from here on.
+			this.own = new Set(ids.slice(0, this.n));
+			this.own.add(id);
+		}
+		return this;
+	}
+
+	get size(): number {
+		return this.own ? this.own.size : this.n;
+	}
+
+	[Symbol.iterator](): IterableIterator<string> {
+		return this.own ? this.own.values() : this.history.ids.slice(0, this.n).values();
+	}
+
+	/** A copy that shares the history. */
+	fork(): HistorySet {
+		const c = new HistorySet(this.history, this.n);
+		if (this.own) c.own = new Set(this.own);
+		return c;
+	}
+}
+
+/** A grow-only id set of a replayed session, as a copy (see HistorySet). */
+function forkIds(s: Set<string>): Set<string> {
+	return (s instanceof HistorySet ? s.fork() : new Set(s)) as unknown as Set<string>;
+}
+
+/** A copy of a replayed session; its id sets share their history with the original's. */
+function cloneSession(m: SessionModel): SessionModel {
+	const { countedMessages, seenToolIds } = m;
+	const bare = m as unknown as Record<string, unknown>;
+	bare.countedMessages = bare.seenToolIds = undefined;
+	let c: SessionModel;
+	try {
+		c = structuredClone(m);
+	} finally {
+		m.countedMessages = countedMessages;
+		m.seenToolIds = seenToolIds;
+	}
+	c.countedMessages = forkIds(countedMessages);
+	c.seenToolIds = forkIds(seenToolIds);
+	return c;
+}
+
 /** Rebuilds a session at any point of its timeline. */
 export class ReplayPlayer {
 	model: SessionModel;
@@ -323,7 +409,7 @@ export class ReplayPlayer {
 
 	constructor(readonly timeline: Timeline, private readonly init: ReplayInit) {
 		this.model = this.fresh();
-		this.snapshots.set(0, structuredClone(this.model));
+		this.snapshots.set(0, cloneSession(this.model));
 		this.snapshotEvery = Math.max(SNAPSHOT_EVERY, Math.ceil(timeline.entries.length / MAX_SNAPSHOTS));
 	}
 
@@ -331,6 +417,9 @@ export class ReplayPlayer {
 		const m = newSession(this.init.id, this.init.file, this.init.projectDir, this.init.limits);
 		if (this.init.provider) m.provider = this.init.provider;
 		m.agents.get(MAIN_AGENT)!.name = this.init.leadName || "Lead";
+		// Grow-only sets that snapshots share rather than copy (see HistorySet).
+		m.countedMessages = new HistorySet() as unknown as Set<string>;
+		m.seenToolIds = new HistorySet() as unknown as Set<string>;
 		return m;
 	}
 
@@ -357,7 +446,7 @@ export class ReplayPlayer {
 		// Start from a snapshot going back, or going forward when one is nearer than the current model.
 		if (n < this.applied || k > this.applied) {
 			// Snapshots stay untouched: work on a copy.
-			this.model = structuredClone(this.snapshots.get(k)!);
+			this.model = cloneSession(this.snapshots.get(k)!);
 			this.applied = k;
 			changed = true;
 		}
@@ -365,7 +454,7 @@ export class ReplayPlayer {
 			this.apply(this.timeline.entries[this.applied]);
 			this.applied++;
 			changed = true;
-			if (this.applied % every === 0 && !this.snapshots.has(this.applied)) this.snapshots.set(this.applied, structuredClone(this.model));
+			if (this.applied % every === 0 && !this.snapshots.has(this.applied)) this.snapshots.set(this.applied, cloneSession(this.model));
 		}
 		if (changed) {
 			// Snapshots are taken before linking, so link after restoring one too.

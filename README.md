@@ -119,7 +119,7 @@ errors: 1
 files: ["[[Notes/Inbox]]", /path/outside/the/vault.txt]
 ```
 
-**Saving again** finds the note by its `session_id`, wherever you moved it, and updates it: the recap sits between `<!-- claudian-companion:recap -->` markers, and only that part and these properties change. Text you add outside the markers, and other properties, are kept. If you delete the markers, the next save adds the recap at the end.
+**Saving again** finds the note by its `session_id`, wherever you moved it, and updates it: the recap sits between `<!-- claudian-companion:recap -->` markers, and only that part and these properties change. Text you add outside the markers, and other properties, are kept. If you delete the markers, the next save adds the recap at the end. Right after Obsidian starts, or after a note was moved or edited outside Obsidian, its index can be out of date: notes it hasn't read and notes in the recap folder are then read directly. A recap note elsewhere that was edited outside Obsidian may be missed until Obsidian has indexed it, and a second note made.
 
 **Template:** a new recap can start from a note (the *Recap template* setting: a vault path or note name). `{{recap}}` marks where the recap goes, else it goes at the end. `{{title}}`, `{{date}}`, `{{time}}` (with formats, e.g. `{{date:YYYY-MM-DD}}`, defaulting to core Templates' formats) and `{{session_id}}` are filled in. When Templater is enabled, its commands then run in the new note. The template is used only when the note is created.
 
@@ -142,6 +142,8 @@ npm run dev       # watch, redeploying on every rebuild
 ```
 
 `deploy` assumes the repo lives at `<vault>/.dev/obsidian-claudian-companion`; set `OBSIDIAN_PLUGIN_DIR` to deploy elsewhere.
+
+**Node types follow Obsidian.** `@types/node` matches the Node major version that Obsidian's Electron runs (24 today), so the types only allow what the plugin can use. Dependabot leaves its major version alone; change it by hand when Obsidian moves to a newer Node.
 
 ## Releasing
 
