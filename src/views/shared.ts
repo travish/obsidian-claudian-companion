@@ -1,6 +1,7 @@
-import { Indicators, SessionState } from "../data/types";
+import { Indicators, Provider, SessionState } from "../data/types";
 import { duration, tokens } from "../ui/format";
 import { ContextUsage } from "../data/models";
+import { SessionSource, SOURCE_LABEL } from "../data/source";
 
 export const BOARD_VIEW = "claudian-companion-board";
 export const CALL_VIEW = "claudian-companion-call";
@@ -8,6 +9,21 @@ export const CLAUDIAN_VIEW = "claudian-view";
 
 export function stateBadge(parent: HTMLElement, state: SessionState, label: string) {
 	parent.createSpan({ cls: `cc-badge cc-state-${state}`, text: label });
+}
+
+export const PROVIDER_LABEL: Record<Provider, string> = { claude: "Claude", codex: "Codex" };
+
+/** Where a session runs (Claudian or a terminal), when that is known. */
+export function sourceBadge(parent: HTMLElement, source: SessionSource | undefined) {
+	if (!source) return;
+	const label = SOURCE_LABEL[source];
+	parent.createSpan({ cls: `cc-source cc-source-${source}`, text: label, attr: { "aria-label": source === "claudian" ? "Runs in Claudian" : "Runs in a terminal" } });
+}
+
+/** Which agent a session is from (Claude Code or Codex). */
+export function providerBadge(parent: HTMLElement, provider: Provider | undefined) {
+	const p = provider ?? "claude";
+	parent.createSpan({ cls: `cc-provider cc-provider-${p}`, text: PROVIDER_LABEL[p], attr: { "aria-label": `${PROVIDER_LABEL[p]} session` } });
 }
 
 export function renderIndicators(parent: HTMLElement, ind: Indicators, now: number) {

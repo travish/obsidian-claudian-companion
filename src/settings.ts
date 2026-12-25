@@ -2,10 +2,15 @@ import { App, PluginSettingTab, Setting } from "obsidian";
 import type ClaudianCompanionPlugin from "./main";
 import { parseClock } from "./data/needsYou";
 import { DEFAULT_WINDOW, LARGE_WINDOW, parseOverrides } from "./data/models";
+import { codexFolderExists } from "./data/codex";
 
 export interface CompanionSettings {
 	claudeDir: string;
 	allProjects: boolean;
+	/** Read Codex sessions too. Unset: on when Codex's folder exists. */
+	codexSessions: boolean | null;
+	/** Codex's folder ("" for $CODEX_HOME or ~/.codex). */
+	codexHome: string;
 	followNewest: boolean;
 	pollMs: number;
 	idleMinutes: number;
@@ -32,6 +37,10 @@ export interface CompanionSettings {
 	contextWindows: string;
 	/** Vault folder that "Save as note" writes plans to. */
 	planFolder: string;
+	/** Vault folder that new session recaps go to. */
+	recapFolder: string;
+	/** Note used as the template for new recaps (empty: none). */
+	recapTemplate: string;
 }
 
 type NumericKey = "feedPreviewChars" | "feedPreviewLines" | "storedMessageChars" | "storedResultChars";
@@ -39,6 +48,8 @@ type NumericKey = "feedPreviewChars" | "feedPreviewLines" | "storedMessageChars"
 export const DEFAULT_SETTINGS: CompanionSettings = {
 	claudeDir: "",
 	allProjects: false,
+	codexSessions: null,
+	codexHome: "",
 	followNewest: true,
 	pollMs: 2000,
 	idleMinutes: 3,
@@ -56,7 +67,14 @@ export const DEFAULT_SETTINGS: CompanionSettings = {
 	quietEnd: "07:00",
 	contextWindows: "",
 	planFolder: "Claude plans",
+	recapFolder: "Claude recaps",
+	recapTemplate: "",
 };
+
+/** Whether Codex sessions are read: the setting, or by default whether Codex's folder exists. */
+export function codexEnabled(s: Pick<CompanionSettings, "codexSessions" | "codexHome">): boolean {
+	return s.codexSessions ?? codexFolderExists(s.codexHome);
+}
 
 export class CompanionSettingTab extends PluginSettingTab {
 	constructor(app: App, private plugin: ClaudianCompanionPlugin) {
@@ -84,6 +102,24 @@ export class CompanionSettingTab extends PluginSettingTab {
 			.addToggle((t) =>
 				t.setValue(s.allProjects).onChange(async (v) => {
 					s.allProjects = v;
+					await save();
+				}),
+			);
+		new Setting(containerEl)
+			.setName("Show Codex sessions")
+			.setDesc("Also show sessions of OpenAI's Codex (which Claudian can run too) whose working folder is this vault. On by default when Codex's folder exists.")
+			.addToggle((t) =>
+				t.setValue(codexEnabled(s)).onChange(async (v) => {
+					s.codexSessions = v;
+					await save();
+				}),
+			);
+		new Setting(containerEl)
+			.setName("Codex folder")
+			.setDesc("Where Codex keeps its data. Leave empty for $CODEX_HOME or ~/.codex.")
+			.addText((t) =>
+				t.setPlaceholder("~/.codex").setValue(s.codexHome).onChange(async (v) => {
+					s.codexHome = v;
 					await save();
 				}),
 			);
@@ -225,6 +261,36 @@ export class CompanionSettingTab extends PluginSettingTab {
 					.setValue(s.planFolder)
 					.onChange(async (v) => {
 						s.planFolder = v;
+						await save();
+					}),
+			);
+
+		new Setting(containerEl).setName("Recaps").setHeading();
+		new Setting(containerEl)
+			.setName("Recap folder")
+			.setDesc(
+				`Where "Save recap as note" puts a new recap, relative to the vault. Empty means the vault's top folder. Saving again updates the session's recap note wherever it is. Default "${DEFAULT_SETTINGS.recapFolder}".`,
+			)
+			.addText((t) =>
+				t
+					.setPlaceholder(DEFAULT_SETTINGS.recapFolder)
+					.setValue(s.recapFolder)
+					.onChange(async (v) => {
+						s.recapFolder = v;
+						await save();
+					}),
+			);
+		new Setting(containerEl)
+			.setName("Recap template")
+			.setDesc(
+				"A note to start new recaps from (optional). {{recap}} marks where the recap goes (else it goes at the end); {{title}}, {{date}}, {{time}} and {{session_id}} are filled in, and Templater commands run if Templater is on.",
+			)
+			.addText((t) =>
+				t
+					.setPlaceholder("Templates/Session recap")
+					.setValue(s.recapTemplate)
+					.onChange(async (v) => {
+						s.recapTemplate = v;
 						await save();
 					}),
 			);

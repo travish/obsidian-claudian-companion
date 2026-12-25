@@ -15,27 +15,35 @@ Claudian runs Claude Code through the Agent SDK, so every chat is written as a n
 
   A sub-agent's full report is kept (up to 100,000 characters) even when tool output is limited.
 - **Context gauge**: each tile shows `ctx NN%`, how full the agent's context window is, with a thin bar that turns amber above 70% and red above 90%, so you can see compaction coming. Current Claude models have a 1M-token window, older ones 200K. If an agent uses more than its model's listed window, a 1M window is assumed (this covers 1M-context variants). You can override any model in settings.
+- **Session replay**: replay any session on the board from its start, like a video. The stage, shared screen, feed and plan show the session as it was at that moment. A timeline lets you scrub, play or pause at 1×, 4× or 16×, and jump between markers for your prompts, sub-agent spawns, failed tool calls and repeated calls. See [Replay](#replay).
+- **Session recaps**: save any session as a vault note: its prompts, the files it read and changed (linked when they are in the vault), tools, errors, to-dos, sub-agents and plan, with frontmatter for Bases. Saving again updates the same note. See [Recaps](#recaps).
 - **Status bar**: live counts, which turn red when a session needs you.
 - **Notifications**: when a session starts needing you, a notice says which one and why (a question, a plan to approve, a likely permission prompt, or a turn that ended with a question). Click it, or use its **Open live call** button (reachable with the keyboard), to open that session in the live call. When Obsidian isn't the focused window you also get a desktop notification; clicking it brings Obsidian to the front, restoring it if minimized. Each session alerts once per wait, and quiet hours can silence alerts.
 
-CLI sessions started in the vault folder show up too.
+CLI sessions started in the vault folder show up too, and so do Codex sessions. See [Codex sessions](#codex-sessions).
+
+**Claudian or terminal.** When the board has sessions from both, each card says where it runs: *Claudian* or *Terminal*. The call view always says so when it's known. Claude sessions are told apart by their transcript's `entrypoint`: Claudian runs Claude Code through the Agent SDK (`sdk-ts`), the terminal writes `cli`. Other apps built on the Agent SDK look like Claudian. Codex sessions are told apart by the client that started the thread: `claudian`, or Codex's own command line. Sessions from elsewhere, such as an editor extension or Codex's desktop app, get no badge; the card shows what started them instead.
 
 ## Commands
 
 - *Claudian Companion: Open sessions board*
 - *Claudian Companion: Open live call*
+- *Claudian Companion: Replay the session in the live call*
+- *Claudian Companion: Save session recap as note*
 - *Claudian Companion: Refresh sessions now*
 - *Claudian Companion: Send a test notification*
 
 ## Settings
 
-Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project, look-back window, follow newest session, idle threshold, refresh interval, status bar, lead agent name.
+Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project, show Codex sessions (on when Codex's folder exists), Codex folder (default `$CODEX_HOME` or `~/.codex`), look-back window, follow newest session, idle threshold, refresh interval, status bar, lead agent name.
 
 **Notifications:** on/off, desktop notifications (on), quiet hours (off; 22:00–07:00 by default), and a button to send a test notification.
 
 **Context gauge:** per-model window overrides, one per line, e.g. `claude-opus-4-5 = 1m` (also `400k` or `400000`). Lines starting with `#` are ignored, and unreadable lines are flagged.
 
 **Plans:** the folder *Save as note* writes to (`Claude plans`; empty means the vault's top folder).
+
+**Recaps:** the folder new recaps go to (`Claude recaps`), and an optional template note.
 
 **Text limits:** feed preview length (300) and lines (3), stored message length (2000) and stored tool output length (6000); 0 means no limit.
 
@@ -52,6 +60,17 @@ Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project,
 - **Test runs**: vitest, jest, pytest, cargo test, go test and mocha are recognised in shell output, including live background output. The line shows failed, passed and skipped counts from the runner's last summary. `go test` without `-v` counts packages.
 - **Web**: only `http` and `https` links are shown, and they open in your browser.
 - **Other tools** show their input as JSON, any image, and their result.
+
+## Replay
+
+Start a replay with the ⟲ button on a session's card on the board, the same button in the live call's header, or the *Replay the session in the live call* command. **Exit replay** (or picking another session) goes back to the live view.
+
+- The whole session is read once, its main transcript and every sub-agent's, and merged into one timeline. Transcripts over 256 MB in total aren't replayed. The live view reads only the last 4 MB of a long transcript, so a replay can show more, for example higher token counts.
+- Pauses longer than 5 seconds are shortened to 5 seconds, so playback doesn't sit through idle time. The clock time shown is the real time of that moment.
+- Markers above the timeline: blue for your prompts, purple for sub-agent spawns, red for failed tool calls, and orange where the same call starts repeating (three times among the last 30, as the ♻ indicator counts). Hover over a marker to see what it is, click it to jump there, or use the ⏮ and ⏭ buttons to go from marker to marker.
+- The state badge and indicators are worked out for that moment.
+- The output of a background command is shown as it is now: the output file isn't recorded over time.
+- The plan section shows the plan as the transcript had it then, not the current plan file.
 
 ## Plans
 
@@ -71,6 +90,40 @@ project: "/path/to/project"
 approved: true
 plan-file: "brave-otter-of-5b91ab46-….md"
 ```
+
+## Recaps
+
+Save a recap with the 📄 button on a session's card on the board, the same button in the live call's header, or the *Save session recap as note* command (it asks which session, starting with the one the live call shows). The recap is built from the session's whole transcript, sub-agents included, so it also covers what the live view no longer keeps. It holds:
+
+- start, end and duration, the project, models, agents, output tokens and cost (when Claudian reports it);
+- every prompt you typed;
+- the files Claude changed (successful writes and edits only) and read, as `[[wikilinks]]` for files in the vault, else as paths;
+- calls and failures per tool, and the errors, each with its first line;
+- the last to-do list (TodoWrite), the sub-agents, and the plan, in a folded callout.
+
+The note's frontmatter works with Bases:
+
+```yaml
+type: claude-recap
+title: Tidy the inbox
+session_id: 5b91ab46-…
+provider: claude
+project: /path/to/project
+started: 2026-12-18T14:03:10
+ended: 2026-12-18T15:20:41
+duration_minutes: 78
+cost: 1.24
+output_tokens: 48210
+models: [opus-5-5]
+agents: [Explore the vault]
+prompts: 6
+errors: 1
+files: ["[[Notes/Inbox]]", /path/outside/the/vault.txt]
+```
+
+**Saving again** finds the note by its `session_id`, wherever you moved it, and updates it: the recap sits between `<!-- claudian-companion:recap -->` markers, and only that part and these properties change. Text you add outside the markers, and other properties, are kept. If you delete the markers, the next save adds the recap at the end. Right after Obsidian starts, or after a note was moved or edited outside Obsidian, its index can be out of date: notes it hasn't read and notes in the recap folder are then read directly. A recap note elsewhere that was edited outside Obsidian may be missed until Obsidian has indexed it, and a second note made.
+
+**Template:** a new recap can start from a note (the *Recap template* setting: a vault path or note name). `{{recap}}` marks where the recap goes, else it goes at the end. `{{title}}`, `{{date}}`, `{{time}}` (with formats, e.g. `{{date:YYYY-MM-DD}}`, defaulting to core Templates' formats) and `{{session_id}}` are filled in. When Templater is enabled, its commands then run in the new note. The template is used only when the note is created.
 
 ## Background command output
 
@@ -92,18 +145,33 @@ npm run dev       # watch, redeploying on every rebuild
 
 `deploy` assumes the repo lives at `<vault>/.dev/obsidian-claudian-companion`; set `OBSIDIAN_PLUGIN_DIR` to deploy elsewhere.
 
+**Node types follow Obsidian.** `@types/node` matches the Node major version that Obsidian's Electron runs (24 today), so the types only allow what the plugin can use. Dependabot leaves its major version alone; change it by hand when Obsidian moves to a newer Node.
+
 ## Releasing
 
 Branches flow `develop` → `preview` → `main`. Work branches start from `develop` and merge into `preview` with conventional-commit messages.
 
 - Every push to `preview` runs release-please. It keeps one release PR open into `main`, which bumps the version in `package.json`, `package-lock.json` and `manifest.json` and updates `CHANGELOG.md`. Before version 1.0, `feat` bumps the minor version and `fix` the patch. A `Release-As: x.y.z` commit footer sets the version by hand.
-- Merge commits repeat their PR's title, which release-please would list as a second entry. The build workflow removes changelog lines that point at merge commits (`scripts/dedupe-changelog.mjs`), from both `CHANGELOG.md` and the release PR's body.
+- Merge commits repeat their PR's title, which release-please would list as a second entry. The build workflow removes changelog lines that point at merge commits, from both `CHANGELOG.md` and the release PR's body.
 - Merging the release PR into `main` first tests and builds the plugin and checks that `manifest.json` carries the release version, so a failure leaves no release behind. Then it tags the release (`0.2.0`, with no `v`, as Obsidian expects) and attaches `main.js`, `manifest.json` and `styles.css` to the GitHub release. Those three files are what Obsidian installs.
 - Publishing stops if another merged release PR is still unpublished, because only the merged one was built and checked.
 - If the upload fails, use "Re-run failed jobs" on that run. To rebuild and re-attach the files to an existing release, run the publish-release workflow by hand with its tag.
 - After a release, a PR syncs `main` back into `develop`, and `preview` is moved forward to `main`.
+- Dependabot opens security updates against `main`. A workflow moves them to `preview`, so they ship with the next release.
+- The workflows call the shared ones in [git-flow](https://github.com/travish/git-flow/blob/main/docs/git-flow.md) at a fixed release. Only the plugin's build and upload jobs live here.
+- Pull requests into `preview` need passing tests, a build and a conventional-commit title. Claude reviews each one, and the `ollama-review` label asks for a second opinion.
 - `versions.json` maps a plugin version to the oldest Obsidian version it supports. Obsidian reads it only for apps older than `minAppVersion`, so add an entry only when `minAppVersion` changes.
+
+## Codex sessions
+
+Sessions of OpenAI's Codex (the CLI, the IDE extension, or Claudian running Codex) appear on the board next to Claude's, with a **Codex** badge; once both kinds are on the board, Claude's cards get a **Claude** badge too. They work like Claude sessions: the live call, the inspector, replay and recaps.
+
+- **Where:** Codex keeps a file per thread under `~/.codex/sessions/YYYY/MM/DD/` (or `$CODEX_HOME`), compressed to `.jsonl.zst` once the thread is no longer in use. Compressed threads are read too.
+- **Which:** threads whose working folder is the vault (or a folder in it), or every thread with *show every project*. Thread names come from Codex's `session_index.jsonl`.
+- **Sub-agents:** threads Codex starts for sub-agents appear as sub-agents of the thread that started them, named after their task.
+- **What is shown:** commands as Bash, file changes as Edit or Write, MCP tools under their own names, the plan (`update_plan`) as a to-do list, and questions Codex asks as *Needs you*. A session counts as *Working* while Codex says its turn is open, since Codex writes a command only once it finishes. In a very long thread, read from its end, a turn that started more than about 64 MB earlier isn't seen. The context gauge uses the window Codex reports.
+- **Settings:** *Show Codex sessions* (on by default when Codex's folder exists) and *Codex folder*.
 
 ## Credits
 
-Inspired by [Agent Standup](https://github.com/Atoll92/agent-standup) (MIT) by DoubleGeste, a VS Code extension that shows Claude Code sessions as a live team call. This plugin is an independent rewrite for Obsidian. It uses none of Agent Standup's name, logo or character art, and is not affiliated with Agent Standup, Claudian or Anthropic.
+Inspired by [Agent Standup](https://github.com/Atoll92/agent-standup) (MIT) by DoubleGeste, a VS Code extension that shows Claude Code sessions as a live team call. This plugin is an independent rewrite for Obsidian. Reading Codex's session files follows Agent Standup's notes on their format. It uses none of Agent Standup's name, logo or character art, and is not affiliated with Agent Standup, Claudian or Anthropic.

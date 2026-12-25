@@ -1,9 +1,26 @@
 import { Events } from "obsidian";
+import { promises as fsp } from "fs";
 import { join } from "path";
 import { HEAD_SCAN_BYTES, JsonlTail, applyRecord, linkSubagent, mergeHead, newSession, registerSubagent, scanHead, setTitle, SubagentMeta } from "./transcript";
-import { agentIdFromFile, encodeProjectDir, listDirs, listFiles, readJson, resolveClaudeDir, sessionIdFromFile } from "./paths";
+import { agentIdFromFile, encodeProjectDir, isMissing, listDirs, listFiles, readJson, resolveClaudeDir, sessionIdFromFile } from "./paths";
 import { classifyWithReason, currentTool, indicators, ClassifyOptions } from "./state";
-import { LiveStatus, SessionModel, SessionView, STATE_ORDER, TextLimits } from "./types";
+import { CodexThread, LiveStatus, MAIN_AGENT, SessionModel, SessionView, STATE_ORDER, TextLimits } from "./types";
+import {
+	CODEX_AGENT_PREFIX,
+	CodexDataError,
+	CodexHead,
+	CodexThreadReader,
+	RolloutFile,
+	RolloutIndex,
+	codexMeta,
+	forkStart,
+	inVaultFolder,
+	parseHead,
+	parseThreadNames,
+	readFirstLine,
+	readZstFirstLine,
+	resolveCodexHome,
+} from "./codex";
 
 export interface StoreOptions {
 	claudeDir: string;
@@ -17,19 +34,43 @@ export interface StoreOptions {
 	leadName: string;
 	/** Text kept per message / tool result when reading transcripts. */
 	limits: TextLimits;
+	/** Read Codex sessions too (#10). */
+	codex?: boolean;
+	/** Codex's folder setting ("" for `$CODEX_HOME` or `~/.codex`). */
+	codexHome?: string;
+}
+
+interface ClaudeReader {
+	main: JsonlTail;
+	subs: Map<string, JsonlTail>;
+	subMetaChecked: Map<string, number>;
+}
+
+interface CodexReader {
+	main: CodexThreadReader;
+	/** Sub-agent threads, by agent id. */
+	subs: Map<string, CodexThreadReader>;
+	/** Threads left out as unreadable (see `SessionStore.codexBadThreads`), by path. */
+	skipped: Set<string>;
 }
 
 interface Tracked {
 	model: SessionModel;
-	main: JsonlTail;
-	subs: Map<string, JsonlTail>;
-	subMetaChecked: Map<string, number>;
 	/** Whether the skipped head of a large main transcript was scanned for title and first prompt. */
 	headScanned: boolean;
+	claude?: ClaudeReader;
+	codex?: CodexReader;
+}
+
+/** A Codex session found in a scan: the thread the person started, and the threads it started. */
+interface CodexFamily {
+	top: RolloutFile;
+	head: CodexHead;
+	children: { file: RolloutFile; head: CodexHead }[];
 }
 
 /**
- * Watches Claude Code transcripts by polling (fs.watch is unreliable on
+ * Watches Claude Code transcripts (and Codex rollouts) by polling (fs.watch is unreliable on
  * Windows and network drives) and keeps a parsed model per session.
  * Emits "changed" after every successful poll, and "poll-failed" when a poll
  * could not read the transcripts (the previous sessions are kept).
@@ -40,6 +81,17 @@ export class SessionStore extends Events {
 	private timer: number | undefined;
 	private polling = false;
 	private views: SessionView[] = [];
+	/** First lines of Codex threads, by path: they never change once whole. */
+	private codexHeads = new Map<string, CodexHead>();
+	private codexNames = { sig: "", names: new Map<string, string>() };
+	/** Threads whose archive couldn't be decoded, with the file signature it failed at. */
+	private codexBadHeads = new Map<string, string>();
+	/**
+	 * Archives found unreadable after some of their records were applied, with the file signature then.
+	 * Their sessions are rebuilt without them (a question they left open would stay open), until they change.
+	 */
+	private codexBadThreads = new Map<string, string>();
+	private codexIndex = new RolloutIndex();
 	lastError: string | undefined;
 
 	constructor(private opts: StoreOptions) {
@@ -52,7 +104,9 @@ export class SessionStore extends Events {
 			opts.allProjects !== this.opts.allProjects ||
 			opts.vaultPath !== this.opts.vaultPath ||
 			opts.limits.messageChars !== this.opts.limits.messageChars ||
-			opts.limits.resultChars !== this.opts.limits.resultChars;
+			opts.limits.resultChars !== this.opts.limits.resultChars ||
+			!!opts.codex !== !!this.opts.codex ||
+			(opts.codexHome ?? "") !== (this.opts.codexHome ?? "");
 		this.opts = opts;
 		// Re-read transcripts from scratch so new limits apply to old text too.
 		if (rescope) this.tracked.clear();
@@ -68,6 +122,11 @@ export class SessionStore extends Events {
 	stop() {
 		if (this.timer !== undefined) window.clearInterval(this.timer);
 		this.timer = undefined;
+	}
+
+	/** Whether Codex sessions are read too. */
+	get codexEnabled(): boolean {
+		return !!this.opts.codex;
 	}
 
 	get claudeDir() {
@@ -136,20 +195,19 @@ export class SessionStore extends Events {
 				const id = sessionIdFromFile(f.path);
 				seen.add(id);
 				let t = this.tracked.get(id);
-				if (!t) {
+				if (!t?.claude) {
 					t = {
 						model: newSession(id, f.path, dir, this.opts.limits),
-						main: new JsonlTail(f.path),
-						subs: new Map(),
-						subMetaChecked: new Map(),
 						headScanned: false,
+						claude: { main: new JsonlTail(f.path), subs: new Map(), subMetaChecked: new Map() },
 					};
-					t.model.agents.get("main")!.name = this.opts.leadName || "Lead";
+					t.model.agents.get(MAIN_AGENT)!.name = this.opts.leadName || "Lead";
 					this.tracked.set(id, t);
 				}
-				if (await this.readSession(t)) changed = true;
+				if (await this.readSession(t, t.claude!)) changed = true;
 			}
 		}
+		if (this.opts.codex && (await this.scanCodex(cutoff, seen))) changed = true;
 		for (const id of [...this.tracked.keys()]) {
 			if (!seen.has(id)) {
 				this.tracked.delete(id);
@@ -159,14 +217,14 @@ export class SessionStore extends Events {
 		return changed;
 	}
 
-	private async readSession(t: Tracked): Promise<boolean> {
+	private async readSession(t: Tracked, r: ClaudeReader): Promise<boolean> {
 		let changed = false;
-		const recs = await t.main.read();
-		for (const r of recs) applyRecord(t.model, r as Record<string, unknown>);
+		const recs = await r.main.read();
+		for (const rec of recs) applyRecord(t.model, rec as Record<string, unknown>);
 		if (recs.length) changed = true;
 		// Large transcripts are read from the tail only: scan the head once for the title and first prompt (#3).
-		if (t.main.startOffset > 0 && !t.headScanned) {
-			mergeHead(t.model, await scanHead(t.model.file, Math.min(HEAD_SCAN_BYTES, t.main.startOffset)));
+		if (r.main.startOffset > 0 && !t.headScanned) {
+			mergeHead(t.model, await scanHead(t.model.file, Math.min(HEAD_SCAN_BYTES, r.main.startOffset)));
 			t.headScanned = true;
 			changed = true;
 		}
@@ -175,25 +233,244 @@ export class SessionStore extends Events {
 		const subFiles = await listFiles(subDir, (n) => n.startsWith("agent-") && n.endsWith(".jsonl"));
 		for (const f of subFiles) {
 			const agentId = agentIdFromFile(f.path);
-			let tail = t.subs.get(agentId);
+			let tail = r.subs.get(agentId);
 			if (!tail) {
 				tail = new JsonlTail(f.path);
-				t.subs.set(agentId, tail);
+				r.subs.set(agentId, tail);
 				changed = true;
 			}
 			// Re-read meta when the transcript changes (it flips `finished`).
-			if (t.subMetaChecked.get(agentId) !== f.mtimeMs) {
+			if (r.subMetaChecked.get(agentId) !== f.mtimeMs) {
 				const meta = await readJson<SubagentMeta>(f.path.replace(/\.jsonl$/, ".meta.json"));
 				registerSubagent(t.model, agentId, meta);
 				// Cache only after a successful read, so a failed read is retried next poll.
-				t.subMetaChecked.set(agentId, f.mtimeMs);
+				r.subMetaChecked.set(agentId, f.mtimeMs);
 			}
 			const subRecs = await tail.read();
-			for (const r of subRecs) applyRecord(t.model, r as Record<string, unknown>, agentId);
+			for (const rec of subRecs) applyRecord(t.model, rec as Record<string, unknown>, agentId);
 			if (subRecs.length) changed = true;
 		}
 		if (changed) for (const a of t.model.agents.values()) linkSubagent(t.model, a);
 		return changed;
+	}
+
+	/**
+	 * A Codex thread's first line, read once it is whole (a compressed thread is decompressed only that
+	 * far). A thread whose archive can't be decoded is skipped until its file changes.
+	 */
+	private async codexHead(f: RolloutFile): Promise<CodexHead | undefined> {
+		const known = this.codexHeads.get(f.path);
+		if (known) return known;
+		const sig = `${f.mtimeMs}:${f.size}`;
+		if (this.codexBadHeads.get(f.path) === sig) return undefined;
+		let head: CodexHead | undefined;
+		try {
+			head = parseHead(f.zst ? await readZstFirstLine(f.path) : await readFirstLine(f.path));
+		} catch (e) {
+			if (isMissing(e)) return undefined; // compressed or deleted since the listing
+			if (!(e instanceof CodexDataError)) throw e;
+			this.codexBadHeads.set(f.path, sig);
+			return undefined;
+		}
+		if (head?.ownFromLine !== undefined) {
+			// A forked sub-agent: its own part starts after a copy of its parent's history.
+			let own: number | undefined;
+			try {
+				own = await forkStart(f.path, f.zst, head.ownFromLine);
+			} catch (e) {
+				if (isMissing(e)) return undefined;
+				if (!(e instanceof CodexDataError)) throw e;
+			}
+			// Not written yet: try again on the next poll, rather than show the copy as its own.
+			if (own === undefined) return undefined;
+			// A line without a time: the thread's start is all there is.
+			if (Number.isFinite(own)) head.born = own;
+		}
+		if (head) this.codexHeads.set(f.path, head);
+		return head;
+	}
+
+	/** The thread a thread belongs to: itself, or (for a sub-agent) the thread the person started. */
+	private async codexTop(f: RolloutFile, head: CodexHead, byId: Map<string, RolloutFile>): Promise<{ file: RolloutFile; head: CodexHead } | undefined> {
+		let top = f;
+		let topHead = head;
+		for (let n = 0; topHead.parentId && n < 32; n++) {
+			const parent = byId.get(topHead.parentId);
+			const parentHead = parent && (await this.codexHead(parent));
+			if (!parent || !parentHead) return undefined; // a sub-agent whose parent is gone
+			top = parent;
+			topHead = parentHead;
+		}
+		// A thread Codex started itself (a review) is not a session of its own.
+		return topHead.child ? undefined : { file: top, head: topHead };
+	}
+
+	/**
+	 * Codex sessions active within the look-back window: threads the person started in the vault's
+	 * folder (any folder with "show every project"), each with every thread it started, however
+	 * long ago those went quiet (replay and recaps read them all).
+	 */
+	private async scanCodex(cutoff: number, seen: Set<string>): Promise<boolean> {
+		const home = resolveCodexHome(this.opts.codexHome ?? "");
+		const files = await this.codexIndex.list(home, cutoff);
+		const byId = new Map(files.map((f) => [f.id, f]));
+		// Heads are kept for the files that exist, and dropped with them.
+		const paths = new Set(files.map((f) => f.path));
+		for (const cache of [this.codexHeads, this.codexBadHeads, this.codexBadThreads]) for (const path of cache.keys()) if (!paths.has(path)) cache.delete(path);
+		const families = new Map<string, CodexFamily>();
+		// Sessions with a thread active since the cutoff.
+		for (const f of files) {
+			if (f.mtimeMs < cutoff) continue;
+			const head = await this.codexHead(f);
+			const top = head && (await this.codexTop(f, head, byId));
+			if (!top || families.has(top.file.id)) continue;
+			if (!this.opts.allProjects && !inVaultFolder(top.head.cwd, this.opts.vaultPath)) continue;
+			families.set(top.file.id, { top: top.file, head: top.head, children: [] });
+		}
+		if (families.size) {
+			// Their threads: started after the earliest of them, so only those files are looked at.
+			let earliest = Infinity;
+			for (const fam of families.values()) earliest = Math.min(earliest, fam.head.started ?? Math.min(cutoff, fam.top.mtimeMs));
+			for (const f of files) {
+				if (f.mtimeMs < earliest || families.has(f.id)) continue;
+				const head = await this.codexHead(f);
+				if (!head?.parentId) continue;
+				const top = await this.codexTop(f, head, byId);
+				const fam = top && families.get(top.file.id);
+				if (fam) fam.children.push({ file: f, head });
+			}
+			for (const fam of families.values()) fam.children.sort((a, b) => (a.head.started ?? 0) - (b.head.started ?? 0) || (a.file.id < b.file.id ? -1 : 1));
+		}
+
+		const names = await this.codexThreadNames(home);
+		let changed = false;
+		for (const family of families.values()) {
+			const id = family.top.id;
+			seen.add(id);
+			let t = this.tracked.get(id);
+			if (!t?.codex || (await this.codexNeedsRebuild(t.codex, family))) {
+				t = this.newCodexSession(family, home);
+				this.tracked.set(id, t);
+				changed = true;
+			}
+			if (await this.readCodexSession(t, t.codex!, family)) changed = true;
+			if (this.foundBadThreads(t.codex!)) {
+				// Records from a thread that turned out unreadable were applied: start over without it.
+				t = this.newCodexSession(family, home);
+				this.tracked.set(id, t);
+				await this.readCodexSession(t, t.codex!, family);
+				changed = true;
+			}
+			const name = names.get(id);
+			if (name) setTitle(t.model, name, "ai");
+		}
+		return changed;
+	}
+
+	private newCodexSession(family: CodexFamily, home: string): Tracked {
+		const model = newSession(family.top.id, family.top.path, home, this.opts.limits);
+		model.provider = "codex";
+		model.agents.get(MAIN_AGENT)!.name = this.opts.leadName || "Lead";
+		return { model, headScanned: false, codex: { main: new CodexThreadReader(family.top, family.head), subs: new Map(), skipped: new Set() } };
+	}
+
+	/**
+	 * Whether a session must be read again from scratch: one of its threads moved to another file
+	 * (compressed, or opened again), or changed in a way that can't be read on from where it was (a
+	 * compressed thread rewritten, a plain one truncated). Reading on would repeat what was applied.
+	 */
+	private async codexNeedsRebuild(r: CodexReader, family: CodexFamily): Promise<boolean> {
+		if (r.main.file.path !== family.top.path) return true;
+		const children = new Map(family.children.map((c) => [CODEX_AGENT_PREFIX + c.file.id, c.file]));
+		for (const [agentId, reader] of r.subs) {
+			const file = children.get(agentId);
+			// Gone (deleted), or moved to another file: its calls and agent must go, or be read again.
+			if (!file || reader.file.path !== file.path) return true;
+		}
+		// A thread left out as unreadable that has changed since: read it again.
+		for (const path of r.skipped) if (!(await this.isBadThread(path))) return true;
+		for (const reader of [r.main, ...r.subs.values()]) if (await reader.stale()) return true;
+		return false;
+	}
+
+	private async readCodexSession(t: Tracked, r: CodexReader, family: CodexFamily): Promise<boolean> {
+		const model = t.model;
+		let changed = false;
+		// What started the thread, as Claude transcripts' `entrypoint` says it (see data/source.ts).
+		if (family.head.originator && model.entrypoint !== family.head.originator) {
+			model.entrypoint = family.head.originator;
+			changed = true;
+		}
+		const skipMain = await this.isBadThread(family.top.path);
+		if (skipMain) r.skipped.add(family.top.path);
+		else if (await r.main.read((rec) => applyRecord(model, rec))) changed = true;
+		if (r.main.firstPrompt && !t.headScanned) {
+			model.firstPrompt = r.main.firstPrompt.slice(0, 200);
+			t.headScanned = true;
+			changed = true;
+		}
+		// Replay and recaps read these: a thread that can't be decoded is left out until its file changes.
+		const threads: CodexThread[] = r.main.bad || skipMain ? [] : [{ agentId: MAIN_AGENT, path: family.top.path, zst: family.top.zst, cwd: family.head.cwd }];
+		for (const { file, head } of family.children) {
+			const agentId = CODEX_AGENT_PREFIX + file.id;
+			if (!r.subs.has(agentId) && (await this.isBadThread(file.path))) {
+				r.skipped.add(file.path);
+				continue;
+			}
+			const parentId = head.parentId && head.parentId !== family.top.id ? CODEX_AGENT_PREFIX + head.parentId : MAIN_AGENT;
+			const thread: CodexThread = { agentId, path: file.path, zst: file.zst, cwd: head.cwd, born: head.born, type: head.role, name: head.task || head.nickname, parentId };
+			let reader = r.subs.get(agentId);
+			if (!reader) {
+				reader = new CodexThreadReader(file, head, agentId);
+				r.subs.set(agentId, reader);
+				registerSubagent(model, agentId, codexMeta(thread));
+				changed = true;
+			}
+			if (await reader.read((rec) => applyRecord(model, rec, agentId))) changed = true;
+			if (!reader.bad) threads.push(thread);
+		}
+		model.codexThreads = threads;
+		if (changed) for (const a of model.agents.values()) linkSubagent(model, a);
+		return changed;
+	}
+
+	/** Whether a thread is one left out as unreadable, and unchanged since. */
+	private async isBadThread(path: string): Promise<boolean> {
+		const bad = this.codexBadThreads.get(path);
+		if (!bad) return false;
+		try {
+			const st = await fsp.stat(path);
+			if (`${st.mtimeMs}:${st.size}` === bad) return true;
+		} catch (e) {
+			if (!isMissing(e)) throw e;
+		}
+		this.codexBadThreads.delete(path);
+		return false;
+	}
+
+	/** Note the threads of a session found unreadable after records from them were applied; true if any. */
+	private foundBadThreads(r: CodexReader): boolean {
+		let found = false;
+		for (const reader of [r.main, ...r.subs.values()]) {
+			if (reader.badAfterApplying === undefined) continue;
+			this.codexBadThreads.set(reader.file.path, reader.badAfterApplying);
+			found = true;
+		}
+		return found;
+	}
+
+	/** Thread names from `session_index.jsonl`, re-read when it changes. */
+	private async codexThreadNames(home: string): Promise<Map<string, string>> {
+		const file = join(home, "session_index.jsonl");
+		try {
+			const st = await fsp.stat(file);
+			const sig = `${file}:${st.mtimeMs}:${st.size}`;
+			if (sig !== this.codexNames.sig) this.codexNames = { sig, names: parseThreadNames(await fsp.readFile(file, "utf8")) };
+		} catch (e) {
+			if (!isMissing(e)) throw e;
+			this.codexNames = { sig: "", names: new Map() };
+		}
+		return this.codexNames.names;
 	}
 
 	private async readLive() {

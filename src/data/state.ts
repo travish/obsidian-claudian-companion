@@ -15,6 +15,8 @@ const RECENT_MS = 20_000;
 /** A pending tool call that is normally instant but has no result after this long is probably a permission prompt. */
 const PERMISSION_HINT_MS = 10_000;
 const LONG_TOOL_MS = 60_000;
+/** A turn the transcript says is still open counts as working this long after its last record. */
+const OPEN_TURN_MS = 10 * 60_000;
 
 /** Tools that ask the person something and block until answered. */
 const ASKING_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
@@ -57,6 +59,8 @@ export function classifyWithReason(
 	}
 	if (liveStatus === "busy") return { state: "working" };
 	if (pending.length > 0 && age < opts.doneMs) return { state: "working" };
+	// The lead's or a sub-agent's turn still open, with activity recently enough.
+	for (const a of model.agents.values()) if (a.turnOpen && now - a.lastActivity < OPEN_TURN_MS) return { state: "working" };
 
 	const turnEnded = model.lastRole === "assistant" && model.lastStopReason !== "tool_use" && model.lastStopReason !== null;
 	if (!turnEnded && age < RECENT_MS) return { state: "working" };
@@ -65,7 +69,8 @@ export function classifyWithReason(
 
 	if (age >= opts.doneMs) return { state: "done" };
 	if (age >= opts.idleMs) return { state: "idle" };
-	if (turnEnded && model.lastSay?.trimEnd().endsWith("?")) return needs("Ended its turn with a question");
+	// Only a question not yet answered: a prompt typed since then answers it.
+	if (turnEnded && model.saidSincePrompt !== false && model.lastSay?.trimEnd().endsWith("?")) return needs("Ended its turn with a question");
 	return { state: "waiting" };
 }
 

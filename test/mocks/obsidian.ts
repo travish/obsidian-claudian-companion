@@ -10,3 +10,9 @@ export class Events {
 		for (const cb of this.handlers[name] ?? []) cb(...a);
 	}
 }
+
+/** Obsidian's path clean-up, as far as tests need it: forward slashes, no doubled or edge slashes. */
+export function normalizePath(path: string): string {
+	const p = path.replace(/[\\/]+/g, "/").replace(/^\/|\/$/g, "");
+	return p || "/";
+}

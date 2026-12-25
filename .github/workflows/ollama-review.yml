@@ -1,0 +1,20 @@
+# ollama-review.yml
+# ----------------------------------------------------------------------------------------------------------------------
+name: Ollama Review
+
+on:
+  pull_request:
+    types: [labeled]
+    branches:
+      - preview
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  ollama-review:
+    uses: travish/git-flow/.github/workflows/shared-ollama-review.yml@4.7.1
+    secrets:
+      OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+      OLLAMA_REVIEWER_KEY: ${{ secrets.OLLAMA_REVIEWER_KEY }}

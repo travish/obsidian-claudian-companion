@@ -1,0 +1,14 @@
+# pr-title.yml
+# ----------------------------------------------------------------------------------------------------------------------
+name: pr-title
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-title:
+    uses: travish/git-flow/.github/workflows/shared-pr-title.yml@4.7.1

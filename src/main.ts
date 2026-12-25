@@ -1,6 +1,6 @@
-import { FileSystemAdapter, Plugin, WorkspaceLeaf } from "obsidian";
+import { FileSystemAdapter, Notice, Plugin, WorkspaceLeaf } from "obsidian";
 import { SessionStore, StoreOptions } from "./data/store";
-import { CompanionSettingTab, CompanionSettings, DEFAULT_SETTINGS } from "./settings";
+import { CompanionSettingTab, CompanionSettings, DEFAULT_SETTINGS, codexEnabled } from "./settings";
 import { StatusBar } from "./ui/StatusBar";
 import { Notifier } from "./ui/Notifier";
 import { DEFAULT_TEXT_LIMITS, SessionView } from "./data/types";
@@ -8,6 +8,7 @@ import { newSession } from "./data/transcript";
 import { BoardView } from "./views/BoardView";
 import { CallView } from "./views/CallView";
 import { BOARD_VIEW, CALL_VIEW } from "./views/shared";
+import { RecapSessionModal, saveRecap } from "./recap/saveRecap";
 
 export default class ClaudianCompanionPlugin extends Plugin {
 	settings!: CompanionSettings;
@@ -28,6 +29,8 @@ export default class ClaudianCompanionPlugin extends Plugin {
 		this.addRibbonIcon("users", "Claudian Companion: live call", () => void this.openCall());
 		this.addCommand({ id: "open-board", name: "Open sessions board", callback: () => void this.openBoard() });
 		this.addCommand({ id: "open-call", name: "Open live call", callback: () => void this.openCall() });
+		this.addCommand({ id: "replay-session", name: "Replay the session in the live call", callback: () => void this.replayShown() });
+		this.addCommand({ id: "save-recap", name: "Save session recap as note", callback: () => this.pickRecap() });
 		this.addCommand({ id: "refresh", name: "Refresh sessions now", callback: () => void this.store.poll() });
 		this.addCommand({ id: "test-notification", name: "Send a test notification", callback: () => this.sendTestNotification() });
 
@@ -62,6 +65,8 @@ export default class ClaudianCompanionPlugin extends Plugin {
 			claudeDir: s.claudeDir,
 			vaultPath: this.vaultPath,
 			allProjects: s.allProjects,
+			codex: codexEnabled(s),
+			codexHome: s.codexHome,
 			pollMs: s.pollMs,
 			idleMinutes: s.idleMinutes,
 			lookbackHours: s.lookbackHours,
@@ -112,6 +117,37 @@ export default class ClaudianCompanionPlugin extends Plugin {
 
 	async openBoard() {
 		await this.openView(BOARD_VIEW, "right");
+	}
+
+	/** Open the call view and replay a session from the start (#8). */
+	async replaySession(sessionId: string) {
+		const leaf = await this.openView(CALL_VIEW, "tab");
+		if (leaf?.view instanceof CallView) await leaf.view.startReplay(sessionId);
+	}
+
+	/** Replay the session the call view shows. */
+	private async replayShown() {
+		const leaf = await this.openView(CALL_VIEW, "tab");
+		const view = leaf?.view;
+		if (!(view instanceof CallView)) return;
+		const id = view.shownSessionId();
+		if (id) await view.startReplay(id);
+		else new Notice("There's no session to replay.");
+	}
+
+	/** Write a session's recap to a vault note (#9). */
+	async saveRecap(sessionId: string) {
+		await saveRecap(this, sessionId);
+	}
+
+	/** Choose a session to recap, the one the call view shows first. */
+	private pickRecap() {
+		if (!this.store.sessions().length) {
+			new Notice("There's no session to recap.");
+			return;
+		}
+		const view = this.app.workspace.getLeavesOfType(CALL_VIEW).map((l) => l.view).find((v) => v instanceof CallView) as CallView | undefined;
+		new RecapSessionModal(this, view?.shownSessionId()).open();
 	}
 
 	/**

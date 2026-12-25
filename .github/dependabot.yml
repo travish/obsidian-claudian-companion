@@ -7,9 +7,26 @@ version: 2
 updates:
   - package-ecosystem: "npm"
     directory: "/"
+    # @types/node follows the Node major version that Obsidian's Electron runs (24): newer types would
+    # allow functions Obsidian doesn't have. Change its major by hand when Obsidian's Node changes.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     target-branch: "preview"
     schedule:
       interval: "weekly"
     commit-message:
       prefix: "build"
+      include: "scope"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    # Dependabot can't read the private git-flow repository, and would fail the whole run.
+    ignore:
+      - dependency-name: "travish/git-flow*"
+    target-branch: "preview"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "ci"
       include: "scope"
