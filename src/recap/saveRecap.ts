@@ -45,6 +45,7 @@ export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: stri
 		const model = new ReplayPlayer(timeline, {
 			id: m.id,
 			provider: m.provider,
+			entrypoint: m.provider === "codex" ? m.entrypoint : undefined,
 			file: m.file,
 			projectDir: m.projectDir,
 			limits: { messageChars: s.storedMessageChars, resultChars: s.storedResultChars },

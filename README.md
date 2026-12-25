@@ -22,6 +22,8 @@ Claudian runs Claude Code through the Agent SDK, so every chat is written as a n
 
 CLI sessions started in the vault folder show up too, and so do Codex sessions. See [Codex sessions](#codex-sessions).
 
+**Claudian or terminal.** When the board has sessions from both, each card says where it runs: *Claudian* or *Terminal*. The call view always says so when it's known. Claude sessions are told apart by their transcript's `entrypoint`: Claudian runs Claude Code through the Agent SDK (`sdk-ts`), the terminal writes `cli`. Other apps built on the Agent SDK look like Claudian. Codex sessions are told apart by the client that started the thread: `claudian`, or Codex's own command line. Sessions from elsewhere, such as an editor extension or Codex's desktop app, get no badge; the card shows what started them instead.
+
 ## Commands
 
 - *Claudian Companion: Open sessions board*

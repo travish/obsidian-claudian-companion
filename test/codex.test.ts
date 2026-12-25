@@ -463,6 +463,18 @@ describe("Codex: sessions in the store", () => {
 		expect(v.state).toBe("working");
 	});
 
+	it("records the client that started a thread, for where it runs, and keeps it in replay", async () => {
+		const { home, vault, day } = codexHome();
+		writeFileSync(join(day, `rollout-2026-12-19T10-05-00-${ID(5)}.jsonl`), jsonl([meta(vault, { originator: "claudian" }), item(1, { type: "UserMessage", id: "u", content: [{ type: "text", text: "Hi" }] })]));
+		const s = store(home, vault);
+		await s.poll();
+		const m = s.get(ID(5))!.model;
+		expect(m.entrypoint).toBe("claudian");
+		expect(parseHead(JSON.stringify(meta(vault, { originator: "Codex Desktop" })))?.originator).toBe("Codex Desktop");
+		const p = new ReplayPlayer(buildTimeline(await loadSessionSource(m)), { id: m.id, provider: m.provider, entrypoint: m.entrypoint, file: m.file, projectDir: m.projectDir, limits: m.limits, leadName: "Lead" });
+		expect(p.seek(p.timeline.duration).entrypoint).toBe("claudian");
+	});
+
 	it("keeps a sub-agent's calls apart from the lead's when their ids are the same", async () => {
 		const { home, vault, day } = codexHome();
 		// The sub-agent's command has the same item id as one of the lead's ("c1").
