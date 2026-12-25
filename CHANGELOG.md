@@ -1,5 +1,49 @@
 # Changelog
 
+## [0.3.0](https://github.com/travish/obsidian-claudian-companion/compare/0.2.0...0.3.0) (2026-12-25)
+
+
+### Features
+
+* **integration:** read Codex sessions ([e632308](https://github.com/travish/obsidian-claudian-companion/commit/e6323083ce2d3fcd6a8452ecc3fee66bf37b3618)), refs [#10](https://github.com/travish/obsidian-claudian-companion/issues/10)
+* **integration:** read Codex sessions ([#57](https://github.com/travish/obsidian-claudian-companion/issues/57)) ([c8e8c22](https://github.com/travish/obsidian-claudian-companion/commit/c8e8c223d3b888d8e5b0d8a464f0bb205e1fd0fb))
+* **integration:** read Codex sessions ([#79](https://github.com/travish/obsidian-claudian-companion/issues/79)) ([e68d697](https://github.com/travish/obsidian-claudian-companion/commit/e68d6972953f2b63129fe66d95d097a57dbaf5b8))
+* **integration:** show whether a session runs in Claudian or a terminal ([5ee0f97](https://github.com/travish/obsidian-claudian-companion/commit/5ee0f976ec913921597ee25471294c349c17e0a9)), refs [#88](https://github.com/travish/obsidian-claudian-companion/issues/88)
+* **integration:** show whether a session runs in Claudian or a terminal ([#91](https://github.com/travish/obsidian-claudian-companion/issues/91)) ([cc331b9](https://github.com/travish/obsidian-claudian-companion/commit/cc331b9d98b0da112f6c5d75647bf665ff0af6fd))
+* **recap:** save a session recap as a vault note ([8a8fad2](https://github.com/travish/obsidian-claudian-companion/commit/8a8fad207d77022ca425baabd4c7411cc7392d4a))
+* **recap:** save a session recap as a vault note ([7678365](https://github.com/travish/obsidian-claudian-companion/commit/7678365a61a5865d1e06b0ffaff106d9a9838be4)), refs [#9](https://github.com/travish/obsidian-claudian-companion/issues/9)
+* **replay:** replay a session on a timeline ([aa97c34](https://github.com/travish/obsidian-claudian-companion/commit/aa97c346f89b5bd0dae0e79b6c349c0b9e222a4f))
+* **replay:** replay a session on a timeline ([d611693](https://github.com/travish/obsidian-claudian-companion/commit/d611693020083c208b7662064f5ad1e3b2a9ed72)), refs [#8](https://github.com/travish/obsidian-claudian-companion/issues/8)
+
+
+### Bug Fixes
+
+* **integration:** address second Codex review round ([9780aa1](https://github.com/travish/obsidian-claudian-companion/commit/9780aa1d6e4f6cf84bcb6e95a05b9697dd736a9e)), refs [#10](https://github.com/travish/obsidian-claudian-companion/issues/10)
+* **integration:** address third Codex review round ([db035c3](https://github.com/travish/obsidian-claudian-companion/commit/db035c3f03e451da2cf55adea5d711f542b2d853)), refs [#10](https://github.com/travish/obsidian-claudian-companion/issues/10)
+* **integration:** forked Codex sub-agents, async questions and refused calls ([c916652](https://github.com/travish/obsidian-claudian-companion/commit/c916652ac47b2d917ee145ef4d602a122f712a0b)), refs [#83](https://github.com/travish/obsidian-claudian-companion/issues/83)
+* **integration:** forked Codex sub-agents, async questions and refused calls ([#85](https://github.com/travish/obsidian-claudian-companion/issues/85)) ([cc05f88](https://github.com/travish/obsidian-claudian-companion/commit/cc05f883a60e5c29256dc3c71786c4c949e9142f))
+* **integration:** forked Codex sub-agents, async questions and refused calls ([#87](https://github.com/travish/obsidian-claudian-companion/issues/87)) ([4fb9099](https://github.com/travish/obsidian-claudian-companion/commit/4fb9099b9285c5c09df91b8903dd39f6cc591469))
+* **integration:** harden Codex session reading after review ([74f180d](https://github.com/travish/obsidian-claudian-companion/commit/74f180d8546fb486c942f90d5f47fd01bccb3fcc)), refs [#10](https://github.com/travish/obsidian-claudian-companion/issues/10)
+* **integration:** read long Codex threads' format and open turn ([4c15f8e](https://github.com/travish/obsidian-claudian-companion/commit/4c15f8ecd34dada46f9e4ba1e3c8ac9c2b63479b))
+* **integration:** read long Codex threads' format and open turn ([49535fa](https://github.com/travish/obsidian-claudian-companion/commit/49535fa6349c0549345437504111fee66572a18b)), refs [#77](https://github.com/travish/obsidian-claudian-companion/issues/77)
+* **integration:** read long Codex threads' format and open turn ([#78](https://github.com/travish/obsidian-claudian-companion/issues/78)) ([30f29d3](https://github.com/travish/obsidian-claudian-companion/commit/30f29d3d6cf38ba93e8b509f66c0851fbe1abe86))
+* **integration:** read long Codex threads' format and open turn ([#80](https://github.com/travish/obsidian-claudian-companion/issues/80)) ([4c15f8e](https://github.com/travish/obsidian-claudian-companion/commit/4c15f8ecd34dada46f9e4ba1e3c8ac9c2b63479b))
+* **integration:** show Codex's PowerShell commands as their script ([40c6279](https://github.com/travish/obsidian-claudian-companion/commit/40c62797ae914d2461fefea6f282764b141acea6)), refs [#10](https://github.com/travish/obsidian-claudian-companion/issues/10)
+* **recap:** address fourth review of session recaps ([8b5d2fe](https://github.com/travish/obsidian-claudian-companion/commit/8b5d2fe44a1a7b8d85627f6a42ebed07be85e19a)), refs [#9](https://github.com/travish/obsidian-claudian-companion/issues/9)
+* **recap:** address review of session recaps ([9a94a40](https://github.com/travish/obsidian-claudian-companion/commit/9a94a407a16dbb7d256eddade381c494ecc8a3c3)), refs [#9](https://github.com/travish/obsidian-claudian-companion/issues/9)
+* **recap:** address second review of session recaps ([cbf75d4](https://github.com/travish/obsidian-claudian-companion/commit/cbf75d4eeb46b157e5a19727ea8d67e5a795a632)), refs [#9](https://github.com/travish/obsidian-claudian-companion/issues/9)
+* **recap:** address third review of session recaps ([4a18c88](https://github.com/travish/obsidian-claudian-companion/commit/4a18c885b324db188f1165088ce1753522124f48)), refs [#9](https://github.com/travish/obsidian-claudian-companion/issues/9)
+* **recap:** keep long fenced prompts from duplicating recaps ([4e0dae5](https://github.com/travish/obsidian-claudian-companion/commit/4e0dae55c3c67203555120966503b04e2c36e352)), refs [#9](https://github.com/travish/obsidian-claudian-companion/issues/9)
+* **replay:** address review of the replay timeline ([4454f49](https://github.com/travish/obsidian-claudian-companion/commit/4454f494f0799288e600d4fc7ff5b3b66d33fabd)), refs [#8](https://github.com/travish/obsidian-claudian-companion/issues/8)
+* **replay:** address second review of the replay timeline ([90b3a03](https://github.com/travish/obsidian-claudian-companion/commit/90b3a0399dcdeeafb3fe211a3887453ea4040fde)), refs [#8](https://github.com/travish/obsidian-claudian-companion/issues/8)
+* **replay:** disable the Replay button while a replay loads ([b519d24](https://github.com/travish/obsidian-claudian-companion/commit/b519d24be2e783daf713c374c49356b6a662fc47)), refs [#8](https://github.com/travish/obsidian-claudian-companion/issues/8)
+* **replay:** find recap notes the metadata cache doesn't know yet ([d3f88f8](https://github.com/travish/obsidian-claudian-companion/commit/d3f88f8ea0531b6067ab7a6d2d20f0c37f797725)), refs [#9](https://github.com/travish/obsidian-claudian-companion/issues/9)
+* **replay:** morph pop-out views and forget stale marker steps ([4430795](https://github.com/travish/obsidian-claudian-companion/commit/443079502c9f700061174e1536aaff1c7332e850)), refs [#8](https://github.com/travish/obsidian-claudian-companion/issues/8)
+* **replay:** reach markers at the start and date untimed plan results ([bb22e22](https://github.com/travish/obsidian-claudian-companion/commit/bb22e227e761ab19d3f183cf2b7503da20b4bbd1)), refs [#8](https://github.com/travish/obsidian-claudian-companion/issues/8)
+* **replay:** replay snapshot memory, Replay button and recap lookup ([#82](https://github.com/travish/obsidian-claudian-companion/issues/82)) ([5db1316](https://github.com/travish/obsidian-claudian-companion/commit/5db13166aabd8bd1ae9289023cce8aece70a863f))
+* **replay:** replay snapshot memory, Replay button and recap lookup ([#86](https://github.com/travish/obsidian-claudian-companion/issues/86)) ([3df7ca1](https://github.com/travish/obsidian-claudian-companion/commit/3df7ca1bba0d14e10c123d7436a10844661f6ea8))
+* **replay:** share snapshot id sets instead of copying them ([ea71d71](https://github.com/travish/obsidian-claudian-companion/commit/ea71d7165b1843fe62ac0c61accfbae339df99e7)), refs [#8](https://github.com/travish/obsidian-claudian-companion/issues/8)
+
 ## [0.2.0](https://github.com/travish/obsidian-claudian-companion/compare/0.1.0...0.2.0) (2026-12-19)
 
 
