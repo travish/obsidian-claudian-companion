@@ -239,6 +239,8 @@ export interface CodexHead {
 	 */
 	ownFromLine?: number;
 	nickname?: string;
+	/** The client that started the thread (`claudian`, `Codex Desktop`, `codex_cli_rs`...). */
+	originator?: string;
 	role?: string;
 	task?: string;
 }
@@ -258,6 +260,8 @@ export function parseHead(line: string): CodexHead | undefined {
 	const head: CodexHead = { cwd: typeof p.cwd === "string" ? p.cwd : undefined, child: !!p.parent_thread_id || !!sub };
 	const started = Date.parse(p.timestamp ?? r.timestamp);
 	if (Number.isFinite(started)) head.started = started;
+	const originator = str(p.originator);
+	if (originator) head.originator = originator;
 	if (spawn) {
 		const parent = String(spawn.parent_thread_id || p.parent_thread_id || "").toLowerCase();
 		if (parent) head.parentId = parent;
