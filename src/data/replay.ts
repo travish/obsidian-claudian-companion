@@ -305,6 +305,8 @@ export function buildTimeline(src: ReplaySource, gapCap = GAP_CAP_MS): Timeline 
 export interface ReplayInit {
 	id: string;
 	provider?: Provider;
+	/** What started the session, when its records don't say (Codex: the thread's originator). */
+	entrypoint?: string;
 	file: string;
 	projectDir: string;
 	limits: TextLimits;
@@ -416,6 +418,7 @@ export class ReplayPlayer {
 	private fresh(): SessionModel {
 		const m = newSession(this.init.id, this.init.file, this.init.projectDir, this.init.limits);
 		if (this.init.provider) m.provider = this.init.provider;
+		if (this.init.entrypoint) m.entrypoint = this.init.entrypoint;
 		m.agents.get(MAIN_AGENT)!.name = this.init.leadName || "Lead";
 		// Grow-only sets that snapshots share rather than copy (see HistorySet).
 		m.countedMessages = new HistorySet() as unknown as Set<string>;

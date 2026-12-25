@@ -8,7 +8,8 @@ import { OutputTail } from "../data/taskOutput";
 import { pendingTools } from "../data/state";
 import { isAgentTool, justEndedTaskCall } from "../data/transcript";
 import { duration, hue, relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
-import { CALL_VIEW, providerBadge, renderContextGauge, renderIndicators, stateBadge } from "./shared";
+import { CALL_VIEW, providerBadge, renderContextGauge, renderIndicators, sourceBadge, stateBadge } from "./shared";
+import { sessionSource } from "../data/source";
 import { contextUsage, overridesFrom } from "../data/models";
 import { AgentInspector } from "./AgentInspector";
 import { ScreenContext, callKey, renderTestSummary, renderToolBody } from "./screen";
@@ -315,6 +316,7 @@ export class CallView extends ItemView {
 		stateBadge(info, v.state, STATE_LABEL[v.state]);
 		// In replay, the title the session has now: early on, the transcript may not have one yet.
 		if (v.model.provider === "codex") providerBadge(info, v.model.provider);
+		sourceBadge(info, sessionSource(v.model.provider, v.model.entrypoint));
 		info.createSpan({ cls: "cc-call-title", text: this.replay?.title ?? sessionTitle(v) });
 		const meta = h.createDiv({ cls: "cc-card-meta" });
 		meta.createSpan({ text: `⚡ ${tokens(sumTokens(v))}` });
@@ -632,6 +634,7 @@ export class CallView extends ItemView {
 			const player = new ReplayPlayer(timeline, {
 				id: m.id,
 				provider: m.provider,
+				entrypoint: m.provider === "codex" ? m.entrypoint : undefined,
 				file: m.file,
 				projectDir: m.projectDir,
 				limits: { messageChars: s.storedMessageChars, resultChars: s.storedResultChars },

@@ -396,6 +396,11 @@ export class SessionStore extends Events {
 	private async readCodexSession(t: Tracked, r: CodexReader, family: CodexFamily): Promise<boolean> {
 		const model = t.model;
 		let changed = false;
+		// What started the thread, as Claude transcripts' `entrypoint` says it (see data/source.ts).
+		if (family.head.originator && model.entrypoint !== family.head.originator) {
+			model.entrypoint = family.head.originator;
+			changed = true;
+		}
 		const skipMain = await this.isBadThread(family.top.path);
 		if (skipMain) r.skipped.add(family.top.path);
 		else if (await r.main.read((rec) => applyRecord(model, rec))) changed = true;
