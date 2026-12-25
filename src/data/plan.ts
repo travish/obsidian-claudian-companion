@@ -166,12 +166,21 @@ export function vaultFolder(raw: string): string | undefined {
 	return parts.join("/");
 }
 
+/**
+ * A note name from a title (a session's or a plan's): characters file systems and links reject are
+ * replaced, and so is anything that could carry code into a template that uses the name.
+ * Backticks become spaces, and a leading `=` or `$=` is dropped. A template that puts `tp.file.title` in
+ * a code span would otherwise turn a title like "$=dv.paragraph(42)" into a Dataview query.
+ */
 export function safeFileName(name: string, max = 80, fallback = "Plan"): string {
 	let clean = name
-		.replace(/[\\/:*?"<>|#^[\]\u0000-\u001f]/g, " ")
+		// Invisible characters (zero-width spaces and joiners, direction marks, byte-order marks).
+		.replace(/[\u200b-\u200f\u2060\ufeff]/g, "")
+		.replace(/[\\/:*?"<>|#^[\]`\u0000-\u001f]/g, " ")
 		.replace(/\s+/g, " ")
 		.trim()
-		.replace(/^\.+/, "")
+		// Leading dots hide a file; a leading query sign, also after dots or another sign, is dropped too.
+		.replace(/^(?:[.\s]|\$?=)+/, "")
 		.slice(0, max)
 		// Windows drops trailing dots and spaces.
 		.replace(/[. ]+$/, "");
