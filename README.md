@@ -101,6 +101,8 @@ Save a recap with the 📄 button on a session's card on the board, the same but
 - calls and failures per tool, and the errors, each with its first line;
 - the last to-do list (TodoWrite), the sub-agents, and the plan, in a folded callout.
 
+**Quoted text is shown, never rendered.** Prompts and the plan are in code blocks, and to-dos, sub-agent names and errors in inline code. So nothing a session quoted can embed a note, load an image or a web page, or run a query when you open the recap. Text that is still Markdown (the title, the summary table, properties) is guarded so it can't start a query or a template command.
+
 The note's frontmatter works with Bases:
 
 ```yaml

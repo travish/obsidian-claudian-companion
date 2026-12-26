@@ -225,6 +225,16 @@ function code(raw: string): string {
 	return ticks ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
 }
 
+/**
+ * `text` as a fenced code block in `lang`, shown but never rendered: nothing in it can embed, load,
+ * link or run. The fence is longer than any backtick run in the text, so the text can't close it.
+ */
+function fenced(text: string, lang: string): string {
+	const ticks = text.match(/`+/g)?.reduce((n, s) => Math.max(n, s.length), 0) ?? 0;
+	const fence = "`".repeat(Math.max(3, ticks + 1));
+	return `${fence}${lang}\n${text.replace(/\s+$/, "")}\n${fence}`;
+}
+
 /** Local date and time, as Obsidian's date-time properties take it: `2026-12-19T10:02:03`. */
 export function localDateTime(t: number): string {
 	const d = new Date(t);
@@ -293,18 +303,6 @@ export function guard(text: string): string {
 		.replace(/<(code)\b/gi, "<\u200b$1");
 }
 
-/** `text` with a closing fence added if it ends inside a fenced block (cut short mid-block). */
-function closeFences(text: string): string {
-	let fence: string | undefined;
-	for (const line of text.split("\n")) {
-		const run = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-		if (!run) continue;
-		if (!fence) fence = run;
-		else if (run[0] === fence[0] && run.length >= fence.length && line.trim() === run) fence = undefined;
-	}
-	return fence ? `${text}\n${fence}` : text;
-}
-
 function quote(text: string): string {
 	return text
 		.split("\n")
@@ -334,8 +332,8 @@ export function recapMarkdown(d: RecapData, links: RecapLinker): string {
 	if (d.prompts.length) {
 		out.push("", "## Prompts");
 		d.prompts.forEach((p, i) => {
-			const text = p.text.length > PROMPT_CHARS ? closeFences(p.text.slice(0, PROMPT_CHARS) + "…") : p.text;
-			out.push("", `**${i + 1}.** ${time(p.t)}`, quote(text));
+			const text = p.text.length > PROMPT_CHARS ? p.text.slice(0, PROMPT_CHARS) + "…" : p.text;
+			out.push("", `**${i + 1}.** ${time(p.t)}`, fenced(text, "text"));
 		});
 	}
 
@@ -369,7 +367,7 @@ export function recapMarkdown(d: RecapData, links: RecapLinker): string {
 		out.push("", "## To-dos", "");
 		for (const t of d.todos) {
 			const box = t.status === "completed" ? "x" : " ";
-			out.push(`- [${box}] ${t.content.replace(/\s*\n\s*/g, " ")}${t.status === "in_progress" ? " *(in progress)*" : ""}`);
+			out.push(`- [${box}] ${code(t.content.replace(/\s*\n\s*/g, " "))}${t.status === "in_progress" ? " *(in progress)*" : ""}`);
 		}
 	}
 
@@ -377,11 +375,11 @@ export function recapMarkdown(d: RecapData, links: RecapLinker): string {
 		out.push("", "## Sub-agents", "");
 		for (const a of d.agents) {
 			const bits = [a.type, a.model, `${tokens(a.outputTokens)} tokens`, a.failed ? `${a.failed} failed call${a.failed > 1 ? "s" : ""}` : "", a.finished ? "" : "unfinished"];
-			out.push(`- **${a.name.replace(/\s*\n\s*/g, " ")}** · ${bits.filter(Boolean).join(" · ")}`);
+			out.push(`- ${code(a.name.replace(/\s*\n\s*/g, " "))} · ${bits.filter(Boolean).join(" · ")}`);
 		}
 	}
 
-	if (d.plan) out.push("", "## Plan", "", "> [!abstract]- Plan", quote(d.plan));
+	if (d.plan) out.push("", "## Plan", "", "> [!abstract]- Plan", quote(fenced(d.plan, "markdown")));
 	return `${RECAP_START}\n${guard(out.slice(1).join("\n"))}\n\n${RECAP_END}`;
 }
 
