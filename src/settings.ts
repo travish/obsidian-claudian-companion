@@ -283,7 +283,7 @@ export class CompanionSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("Recap template")
 			.setDesc(
-				"A note to start new recaps from (optional). {{recap}} marks where the recap goes (else it goes at the end); {{title}}, {{date}}, {{time}} and {{session_id}} are filled in, and Templater commands run if Templater is on.",
+				"A note to start new recaps from (optional). {{recap}} marks where the recap goes (else it goes at the end); {{title}}, {{date}}, {{time}} and {{session_id}} are filled in.",
 			)
 			.addText((t) =>
 				t
