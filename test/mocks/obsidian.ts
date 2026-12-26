@@ -1,3 +1,5 @@
+import { parse } from "yaml";
+
 /** Minimal stand-in for the parts of the Obsidian API used by data-layer code under test. */
 export class Events {
 	private handlers: Record<string, ((...a: unknown[]) => void)[]> = {};
@@ -15,4 +17,9 @@ export class Events {
 export function normalizePath(path: string): string {
 	const p = path.replace(/[\\/]+/g, "/").replace(/^\/|\/$/g, "");
 	return p || "/";
+}
+
+/** Obsidian's YAML parser; it throws on YAML it can't parse, as Obsidian's does. */
+export function parseYaml(text: string): unknown {
+	return parse(text);
 }

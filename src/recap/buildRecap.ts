@@ -426,12 +426,25 @@ function findRecapBlock(content: string): { from: number; to: number } | undefin
 	return undefined;
 }
 
-/** The `session_id` in a note's frontmatter as written (not as cached), or undefined. */
-export function noteSessionId(content: string): string | undefined {
-	const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)?.[1];
-	const m = fm && /^session_id:[ \t]*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\r\n#]*?))[ \t]*(?:#.*)?$/m.exec(fm);
-	const id = m ? (m[1] ?? m[2] ?? m[3]) : undefined;
-	return id?.trim() || undefined;
+/**
+ * The `session_id` in a note's frontmatter as written (not as cached), or undefined. The frontmatter
+ * is parsed as YAML with `parse` (Obsidian's `parseYaml`), so any valid style is read: quoted keys
+ * and values, block scalars, comments. Frontmatter that doesn't parse, or isn't a mapping, has none.
+ */
+export function noteSessionId(content: string, parse: (yaml: string) => unknown): string | undefined {
+	const fm = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content)?.[1];
+	if (fm === undefined) return undefined;
+	let data: unknown;
+	try {
+		data = parse(fm);
+	} catch {
+		return undefined;
+	}
+	if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
+	const id = (data as Record<string, unknown>).session_id;
+	// An id of digits alone reads as a number.
+	const text = typeof id === "string" ? id : typeof id === "number" && Number.isFinite(id) ? String(id) : undefined;
+	return text?.trim() || undefined;
 }
 
 /** `content` with its recap block replaced by `block`; with no whole block, the recap is added at the end. */
