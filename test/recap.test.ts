@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_TEXT_LIMITS } from "../src/data/types";
 import { ReplayPlayer, ReplaySource, buildTimeline } from "../src/data/replay";
 import { vaultRelative } from "../src/data/paths";
+import { parseYaml } from "obsidian";
 import { RECAP_END, RECAP_START, RecapData, collectRecap, fillTemplate, guard, localDateTime, mergeRecap, noteSessionId, recapMarkdown, recapProperties, vaultLinker } from "../src/recap/buildRecap";
 
 const T0 = Date.parse("2026-12-19T10:00:00Z");
@@ -277,11 +278,35 @@ describe("recap third review", () => {
 	});
 
 	it("read the session id from a note's own frontmatter", () => {
-		expect(noteSessionId("---\ntitle: x\nsession_id: abc-1\n---\nbody")).toBe("abc-1");
-		expect(noteSessionId('---\nsession_id: "abc-2"\n---\n')).toBe("abc-2");
-		expect(noteSessionId("---\r\nsession_id: 'abc-3' # mine\r\n---\r\n")).toBe("abc-3");
-		expect(noteSessionId("---\nsession_id:\n---\n")).toBeUndefined();
-		expect(noteSessionId("session_id: abc\n")).toBeUndefined(); // not frontmatter
+		const id = (text: string) => noteSessionId(text, parseYaml);
+		expect(id("---\ntitle: x\nsession_id: abc-1\n---\nbody")).toBe("abc-1");
+		expect(id('---\nsession_id: "abc-2"\n---\n')).toBe("abc-2");
+		expect(id("---\r\nsession_id: 'abc-3' # mine\r\n---\r\n")).toBe("abc-3");
+		expect(id("---\nsession_id:\n---\n")).toBeUndefined();
+		expect(id("session_id: abc\n")).toBeUndefined(); // not frontmatter
+	});
+
+	it("reads the session id in any valid YAML style (#54)", () => {
+		const id = (text: string) => noteSessionId(text, parseYaml);
+		expect(id('---\n"session_id": abc-4\n---\n')).toBe("abc-4");
+		expect(id("---\n'session_id': 'abc-5'\n---\n")).toBe("abc-5");
+		expect(id("---\nsession_id: |-\n  abc-6\n---\n")).toBe("abc-6");
+		expect(id("---\nsession_id: >\n  abc-7\n---\n")).toBe("abc-7");
+		expect(id("---\n# a comment\nsession_id: abc-8 # and another\ntags: [a, b]\n---\n")).toBe("abc-8");
+		expect(id("---\n{ session_id: abc-9, title: x }\n---\n")).toBe("abc-9");
+		expect(id("---\nsession_id: 12345\n---\n")).toBe("12345");
+		// A value with a colon or hash inside quotes stays whole.
+		expect(id('---\nsession_id: "a:b#c"\n---\n')).toBe("a:b#c");
+	});
+
+	it("finds no session id in malformed or unusual frontmatter, without throwing", () => {
+		const id = (text: string) => noteSessionId(text, parseYaml);
+		expect(id("---\nsession_id: [unclosed\n---\n")).toBeUndefined();
+		expect(id("---\n- session_id: abc\n---\n")).toBeUndefined(); // a list, not a mapping
+		expect(id("---\nsession_id:\n  nested: abc\n---\n")).toBeUndefined();
+		expect(id("---\nsession_id: true\n---\n")).toBeUndefined();
+		expect(id("---\njust text\n---\n")).toBeUndefined();
+		expect(noteSessionId("---\nsession_id: abc\n---\n", () => { throw new Error("bad"); })).toBeUndefined();
 	});
 });
 
