@@ -247,6 +247,7 @@ export class CallView extends ItemView {
 		const focusedInfo = active?.matches(".cc-tile-info") && stage.contains(active) ? active.closest<HTMLElement>(".cc-tile")?.dataset.agentId : undefined;
 		const fresh = createDiv();
 		if (v) this.renderStage(v, now, fresh);
+		else if (this.plugin.store.loading) fresh.createDiv({ cls: "cc-empty", text: "Reading sessions…" });
 		else fresh.createDiv({ cls: "cc-empty", text: "Nobody's on the call yet. Start a Claudian chat or a Claude Code session in this vault." });
 		morphChildren(stage, fresh);
 		if (!v) {

@@ -25,7 +25,8 @@ export class Notifier {
 		// Always run the tracker so turning notifications on later doesn't alert for old sessions.
 		const due = this.tracker.update(this.plugin.store.sessions(), now.getTime());
 		const s = this.plugin.settings;
-		if (!s.notifyEnabled || !due.length) return;
+		// The demo's question would alert on every loop.
+		if (!s.notifyEnabled || !due.length || this.plugin.store.demoMode) return;
 		if (s.quietHoursEnabled && inQuietHours(now, s.quietStart, s.quietEnd)) return;
 		for (const v of due) this.alert(v);
 	}
