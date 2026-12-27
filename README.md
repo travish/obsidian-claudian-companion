@@ -83,7 +83,7 @@ These come from [demo mode](#demo-mode), so the session is made up. GitHub shows
 
 ## Settings
 
-Settings are grouped as in Obsidian's settings tab.
+Settings are grouped as in Obsidian's settings tab. In Obsidian 1.13 and later, settings search finds them too.
 
 **General**
 
@@ -107,14 +107,16 @@ Settings are grouped as in Obsidian's settings tab.
 | --- | --- | --- |
 | Notify when a session needs you | On | Shows a notice when an agent asks a question, wants a plan approved, is probably waiting for permission, or ends its turn with a question. |
 | Desktop notifications | On | Also notifies through your operating system when Obsidian isn't the focused window. |
-| Quiet hours | Off, 22:00 to 07:00 | No notifications between these times (24-hour, local time). The board and status bar still update. |
+| Quiet hours | Off | No notifications between the start and end times. The board and status bar still update. |
+| Quiet hours start | 22:00 | When quiet hours begin, as 24-hour local time (HH:MM). |
+| Quiet hours end | 07:00 | When quiet hours end, as HH:MM. |
 | Test notification | | A button that sends a sample alert. |
 
 **Context gauge**
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Context window overrides | Empty | One model per line as `model = tokens`, e.g. `claude-opus-4-5 = 1m` (also `400k` or `400000`). Lines starting with `#` are ignored, and lines that can't be read are flagged. Without an override, current Claude models have a 1M window and older or unknown ones 200K. |
+| Context window overrides | Empty | One model per line as `model = tokens`, e.g. `claude-opus-4-5 = 1m` (also `400k` or `400000`). Lines starting with `#` are ignored. Text with a line that can't be read isn't saved, and the line is named. Without an override, current Claude models have a 1M window and older or unknown ones 200K. |
 
 **Plans and recaps**
 
