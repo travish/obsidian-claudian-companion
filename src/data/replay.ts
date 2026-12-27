@@ -129,6 +129,8 @@ export async function loadSessionSource(m: SessionModel, maxBytes = REPLAY_MAX_B
 	// By provider, even with no threads listed (all unreadable, or not polled yet): a Codex session's
 	// files are never Claude transcripts.
 	if (m.provider === "codex") return loadCodexSource(m.codexThreads ?? [], maxBytes);
+	// The demo session's records are in memory: copies, as the loop goes on adding to them.
+	if (m.demo) return { main: [...m.demo.main], subs: m.demo.subs.map((x) => ({ ...x, records: [...x.records] })), bytes: 0 };
 	return loadReplaySource(m.file, m.projectDir, m.id, maxBytes);
 }
 

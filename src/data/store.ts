@@ -3,6 +3,7 @@ import { promises as fsp } from "fs";
 import { join } from "path";
 import { HEAD_SCAN_BYTES, JsonlTail, applyRecord, linkSubagent, mergeHead, newSession, registerSubagent, scanHead, setTitle, SubagentMeta } from "./transcript";
 import { agentIdFromFile, encodeProjectDir, isMissing, listDirs, listFiles, readJson, resolveClaudeDir, sessionIdFromFile } from "./paths";
+import { DemoSession } from "./demo";
 import { classifyWithReason, currentTool, indicators, ClassifyOptions } from "./state";
 import { CodexThread, LiveStatus, MAIN_AGENT, SessionModel, SessionView, STATE_ORDER, TextLimits } from "./types";
 import {
@@ -38,6 +39,8 @@ export interface StoreOptions {
 	codex?: boolean;
 	/** Codex's folder setting ("" for `$CODEX_HOME` or `~/.codex`). */
 	codexHome?: string;
+	/** Show the demo session (#14) instead of real ones: no folder is read. */
+	demo?: boolean;
 }
 
 interface ClaudeReader {
@@ -92,6 +95,11 @@ export class SessionStore extends Events {
 	 */
 	private codexBadThreads = new Map<string, string>();
 	private codexIndex = new RolloutIndex();
+	private demo?: DemoSession;
+	/** Bumped when demo mode is turned on or off, so a poll begun before then doesn't end `loading`. */
+	private generation = 0;
+	/** Demo mode was turned on or off, and no poll has finished since: nothing is shown yet. */
+	loading = false;
 	lastError: string | undefined;
 
 	constructor(private opts: StoreOptions) {
@@ -106,10 +114,23 @@ export class SessionStore extends Events {
 			opts.limits.messageChars !== this.opts.limits.messageChars ||
 			opts.limits.resultChars !== this.opts.limits.resultChars ||
 			!!opts.codex !== !!this.opts.codex ||
-			(opts.codexHome ?? "") !== (this.opts.codexHome ?? "");
+			(opts.codexHome ?? "") !== (this.opts.codexHome ?? "") ||
+			!!opts.demo !== !!this.opts.demo;
+		const demoChanged = !!opts.demo !== !!this.opts.demo;
 		this.opts = opts;
 		// Re-read transcripts from scratch so new limits apply to old text too.
-		if (rescope) this.tracked.clear();
+		if (rescope) {
+			this.tracked.clear();
+			this.live = new Map();
+			this.demo = undefined;
+		}
+		// Other sessions than those shown: show none until they are read (the first read can take a while).
+		if (demoChanged) {
+			this.generation++;
+			this.loading = true;
+			this.views = [];
+			this.trigger("changed", true);
+		}
 		this.stop();
 		this.start();
 	}
@@ -122,6 +143,11 @@ export class SessionStore extends Events {
 	stop() {
 		if (this.timer !== undefined) window.clearInterval(this.timer);
 		this.timer = undefined;
+	}
+
+	/** Whether the demo session is shown instead of real ones. */
+	get demoMode(): boolean {
+		return !!this.opts.demo;
 	}
 
 	/** Whether Codex sessions are read too. */
@@ -155,24 +181,37 @@ export class SessionStore extends Events {
 	async poll(): Promise<void> {
 		if (this.polling) return;
 		this.polling = true;
+		const generation = this.generation;
+		// Begun before demo mode was turned on or off: what it read is for the other mode.
+		let stale = false;
 		try {
 			const changed = await this.scan();
-			this.lastError = undefined;
-			this.recompute();
-			this.trigger("changed", changed);
+			stale = generation !== this.generation;
+			if (!stale) {
+				this.lastError = undefined;
+				this.loading = false;
+				this.recompute();
+				this.trigger("changed", changed);
+			}
 		} catch (e) {
-			// Log once per distinct error, not every poll, if a folder stays unreadable.
-			if (String(e) !== this.lastError) console.error("[claudian-companion] poll failed", e);
-			this.lastError = String(e);
-			// Records read before the failure are already applied to the session models (they are
-			// real transcript data), so re-derive state, reasons and current tools from them. Otherwise
-			// the published views would pair new tool results with the previous poll's state.
-			this.recompute();
-			// Listeners must still not treat this as a confirmed snapshot; see NeedsYouTracker.pollFailed().
-			this.trigger("poll-failed", e);
+			stale = generation !== this.generation;
+			if (!stale) {
+				// Log once per distinct error, not every poll, if a folder stays unreadable.
+				if (String(e) !== this.lastError) console.error("[claudian-companion] poll failed", e);
+				this.lastError = String(e);
+				this.loading = false;
+				// Records read before the failure are already applied to the session models (they are
+				// real transcript data), so re-derive state, reasons and current tools from them. Otherwise
+				// the published views would pair new tool results with the previous poll's state.
+				this.recompute();
+				// Listeners must still not treat this as a confirmed snapshot; see NeedsYouTracker.pollFailed().
+				this.trigger("poll-failed", e);
+			}
 		} finally {
 			this.polling = false;
 		}
+		// The poll setOptions started was skipped while this one ran: read for the new mode now.
+		if (stale) void this.poll();
 	}
 
 	private async projectDirs(): Promise<string[]> {
@@ -182,6 +221,7 @@ export class SessionStore extends Events {
 	}
 
 	private async scan(): Promise<boolean> {
+		if (this.opts.demo) return this.scanDemo();
 		const cutoff = Date.now() - this.opts.lookbackHours * 3600_000;
 		let changed = false;
 		const seen = new Set<string>();
@@ -215,6 +255,19 @@ export class SessionStore extends Events {
 			}
 		}
 		return changed;
+	}
+
+	/** Demo mode: the demo session alone, as far as it has played. */
+	private scanDemo(): boolean {
+		this.demo ??= new DemoSession(this.opts.limits, this.opts.leadName);
+		const changed = this.demo.tick(Date.now());
+		const model = this.demo.model;
+		const known = this.tracked.size === 1 && this.tracked.get(model.id)?.model === model;
+		if (!known) {
+			this.tracked.clear();
+			this.tracked.set(model.id, { model, headScanned: true });
+		}
+		return changed || !known;
 	}
 
 	private async readSession(t: Tracked, r: ClaudeReader): Promise<boolean> {

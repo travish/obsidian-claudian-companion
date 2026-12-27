@@ -1,4 +1,5 @@
 import type { TestSummary } from "./testSummary";
+import type { SubagentMeta } from "./transcript";
 export const MAIN_AGENT = "main";
 
 export interface Agent {
@@ -132,6 +133,12 @@ export interface CodexThread {
 	parentId?: string;
 }
 
+/** The records the demo session (data/demo.ts) has played so far, for replay and recaps. */
+export interface DemoTranscript {
+	main: unknown[];
+	subs: { agentId: string; meta?: SubagentMeta; records: unknown[] }[];
+}
+
 /** Which agent wrote the session: Claude Code (also through Claudian) or Codex. */
 export type Provider = "claude" | "codex";
 
@@ -144,6 +151,8 @@ export interface SessionModel {
 	evictedToolIds?: Set<string>;
 	/** Codex sessions: the files of the session's threads, the main one first (for replay and recaps). */
 	codexThreads?: CodexThread[];
+	/** The demo session (#14): its records, which no file holds. */
+	demo?: DemoTranscript;
 	file: string;
 	projectDir: string;
 	cwd?: string;
