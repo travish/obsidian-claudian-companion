@@ -621,7 +621,7 @@ describe("Codex: sessions in the store", () => {
 	});
 
 	it("applies a tail batch once the reads before it succeed, after a failed attempt", async () => {
-		const { home, vault, day } = codexHome();
+		const { vault, day } = codexHome();
 		const now = Date.now();
 		const tAt = (s: number) => new Date(now - 60_000 + s * 1000).toISOString();
 		const lines = [
@@ -917,7 +917,7 @@ describe("Codex: reading files", () => {
 		const real = fsp.readFile.bind(fsp);
 		// The thread grows between the stat and the read.
 		vi.spyOn(fsp, "readFile").mockImplementation((async (p: string, ...a: unknown[]) => {
-			const text = (await (real as (...x: unknown[]) => Promise<string>)(p, ...a)) as string;
+			const text = await (real as (...x: unknown[]) => Promise<string>)(p, ...a);
 			return String(p) === f ? text + JSON.stringify(item(2, { type: "AgentMessage", id: "a", content: "y".repeat(5000) })) + "\n" : text;
 		}) as typeof fsp.readFile);
 		await expect(loadCodexSource([{ agentId: "main", path: f, zst: false }], 1000)).rejects.toBeInstanceOf(ReplayTooLarge);

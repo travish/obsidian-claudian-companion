@@ -24,6 +24,18 @@ CLI sessions started in the vault folder show up too, and so do Codex sessions. 
 
 **Claudian or terminal.** When the board has sessions from both, each card says where it runs: *Claudian* or *Terminal*. The call view always says so when it's known. Claude sessions are told apart by their transcript's `entrypoint`: Claudian runs Claude Code through the Agent SDK (`sdk-ts`), the terminal writes `cli`. Other apps built on the Agent SDK look like Claudian. Codex sessions are told apart by the client that started the thread: `claudian`, or Codex's own command line. Sessions from elsewhere, such as an editor extension or Codex's desktop app, get no badge; the card shows what started them instead.
 
+## Requirements and file access
+
+- **Obsidian 1.8.7 or later, desktop only.** Older Obsidian versions get 0.3.1, the last release that supports them.
+- **Why desktop only:** the sessions are files that Claude Code and Codex write outside the vault, which the plugin reads with Node's file system. Obsidian on mobile has no access to them.
+- **What it reads, outside the vault (read-only):**
+  - the Claude folder (`$CLAUDE_CONFIG_DIR` or `~/.claude`): transcripts in `projects/`, live session status in `sessions/`, and plans in `plans/`;
+  - the output files of background commands, where a transcript names them;
+  - the Codex folder (`$CODEX_HOME` or `~/.codex`), when Codex sessions are on: threads in `sessions/` and their names in `session_index.jsonl`.
+- **What it writes:** only notes in the vault (saved plans and recaps), through Obsidian's API. Nothing outside the vault.
+- **Network:** none. The plugin makes no web requests and calls no AI service.
+- **Window:** clicking a "needs you" notification brings Obsidian's window to the front, through Electron.
+
 ## Commands
 
 - *Claudian Companion: Open sessions board*
@@ -140,6 +152,7 @@ The plugin only ever opens these files for reading. It reads only what was added
 ```sh
 npm install
 npm test          # vitest unit tests
+npm run lint      # Obsidian's lint rules, as the community plugin review runs them
 npm run build     # typecheck + bundle main.js
 npm run deploy    # build and copy into <vault>/.obsidian/plugins/claudian-companion
 npm run dev       # watch, redeploying on every rebuild
@@ -148,6 +161,8 @@ npm run dev       # watch, redeploying on every rebuild
 `deploy` assumes the repo lives at `<vault>/.dev/obsidian-claudian-companion`; set `OBSIDIAN_PLUGIN_DIR` to deploy elsewhere.
 
 **Node types follow Obsidian.** `@types/node` matches the Node major version that Obsidian's Electron runs (24 today), so the types only allow what the plugin can use. Dependabot leaves its major version alone; change it by hand when Obsidian moves to a newer Node.
+
+**TypeScript stays on 6.** Obsidian's lint rules (`eslint-plugin-obsidianmd`) run through `typescript-eslint`, which doesn't support TypeScript 7 yet: TypeScript 7 has no JavaScript API so far. Move to 7 once `typescript-eslint` supports it.
 
 ## Releasing
 

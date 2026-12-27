@@ -1,6 +1,6 @@
 import { SessionModel, ToolCall, WebInfo, WebLink } from "./types";
 
-type Rec = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+import { Rec } from "./json";
 
 /** Calls per session whose image data is kept; older ones drop it (images are often 0.5 MB each). */
 export const IMAGES_KEPT = 4;

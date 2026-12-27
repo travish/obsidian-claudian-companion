@@ -76,7 +76,7 @@ export default class ClaudianCompanionPlugin extends Plugin {
 	}
 
 	async loadSettings() {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, (await this.loadData()) as Partial<CompanionSettings> | null);
 	}
 
 	async saveSettings() {
@@ -146,7 +146,7 @@ export default class ClaudianCompanionPlugin extends Plugin {
 			new Notice("There's no session to recap.");
 			return;
 		}
-		const view = this.app.workspace.getLeavesOfType(CALL_VIEW).map((l) => l.view).find((v) => v instanceof CallView) as CallView | undefined;
+		const view = this.app.workspace.getLeavesOfType(CALL_VIEW).map((l) => l.view).find((v): v is CallView => v instanceof CallView);
 		new RecapSessionModal(this, view?.shownSessionId()).open();
 	}
 

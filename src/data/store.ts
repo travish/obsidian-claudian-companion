@@ -220,7 +220,7 @@ export class SessionStore extends Events {
 	private async readSession(t: Tracked, r: ClaudeReader): Promise<boolean> {
 		let changed = false;
 		const recs = await r.main.read();
-		for (const rec of recs) applyRecord(t.model, rec as Record<string, unknown>);
+		for (const rec of recs) applyRecord(t.model, rec);
 		if (recs.length) changed = true;
 		// Large transcripts are read from the tail only: scan the head once for the title and first prompt (#3).
 		if (r.main.startOffset > 0 && !t.headScanned) {
@@ -247,7 +247,7 @@ export class SessionStore extends Events {
 				r.subMetaChecked.set(agentId, f.mtimeMs);
 			}
 			const subRecs = await tail.read();
-			for (const rec of subRecs) applyRecord(t.model, rec as Record<string, unknown>, agentId);
+			for (const rec of subRecs) applyRecord(t.model, rec, agentId);
 			if (subRecs.length) changed = true;
 		}
 		if (changed) for (const a of t.model.agents.values()) linkSubagent(t.model, a);

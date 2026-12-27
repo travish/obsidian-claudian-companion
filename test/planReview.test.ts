@@ -102,7 +102,7 @@ describe("plan files and links", () => {
 		writeFileSync(path, "# secret elsewhere");
 		const real = fsp.lstat.bind(fsp);
 		vi.spyOn(fsp, "lstat").mockImplementation(async (p, o) => {
-			const st = await real(p as string, o as never);
+			const st = await real(p, o as never);
 			if (String(p) === path) return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { isSymbolicLink: () => true, isFile: () => false });
 			return st;
 		});

@@ -3,7 +3,7 @@ import { join, resolve, sep } from "path";
 import { isMissing } from "./paths";
 import { SessionModel } from "./types";
 
-type Rec = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+import { Rec } from "./json";
 
 /** Characters kept of plan text from the transcript, and bytes read of a plan file. */
 export const PLAN_CHARS = 200_000;
@@ -68,7 +68,7 @@ export function notePlan(model: SessionModel, t: number, change: PlanChange): vo
 
 /** Plan news in an attachment record (main agent only; sub-agents' plan attachments are skipped). */
 export function planFromAttachment(model: SessionModel, att: Rec | undefined, t: number): void {
-	if (!att || !PLAN_ATTACHMENTS.has(att.type) || att.isSubAgent === true) return;
+	if (!att || typeof att.type !== "string" || !PLAN_ATTACHMENTS.has(att.type) || att.isSubAgent === true) return;
 	notePlan(model, t, {
 		path: att.planFilePath,
 		text: att.type === "plan_file_reference" ? att.planContent : undefined,
@@ -176,6 +176,7 @@ export function safeFileName(name: string, max = 80, fallback = "Plan"): string 
 	let clean = name
 		// Invisible characters (zero-width spaces and joiners, direction marks, byte-order marks).
 		.replace(/[\u200b-\u200f\u2060\ufeff]/g, "")
+		// eslint-disable-next-line no-control-regex -- control characters are among those removed
 		.replace(/[\\/:*?"<>|#^[\]`\u0000-\u001f]/g, " ")
 		.replace(/\s+/g, " ")
 		.trim()
