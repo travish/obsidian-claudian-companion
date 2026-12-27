@@ -1,4 +1,5 @@
-import { App, FuzzySuggestModal, Notice, TFile, TFolder, moment, normalizePath } from "obsidian";
+import { App, FuzzySuggestModal, Notice, TFile, moment as obsidianMoment, normalizePath } from "obsidian";
+import type momentFn from "moment";
 import type ClaudianCompanionPlugin from "../main";
 import { occupiedPaths, safeFileName, uniqueNotePath, vaultFolder } from "../data/plan";
 import { ReplayPlayer, ReplayTooLarge, buildTimeline, loadSessionSource } from "../data/replay";
@@ -6,6 +7,9 @@ import { SessionView, STATE_LABEL } from "../data/types";
 import { sessionTitle } from "../ui/format";
 import { collectRecap, fillTemplate, guard, mergeRecap, recapMarkdown, recapProperties, vaultLinker } from "./buildRecap";
 import { findRecapNote, rememberRecap } from "./findRecap";
+
+/** Obsidian's moment. It is typed as a namespace import, which TypeScript 7 doesn't let you call. */
+const moment = obsidianMoment as unknown as typeof momentFn;
 
 /** Sessions whose recap is being written: a second save of the same one is ignored. */
 const saving = new Set<string>();
@@ -82,11 +86,9 @@ export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: stri
 }
 
 /**
- * A new note in the recap folder, from the recap template when one is set.
- *
- * Templater (when on) makes the note from the template alone, and the recap goes in afterwards: so
- * only the template's own commands run, never text from the transcript. The recap is made inert
- * too (see `guard`), in case Templater's "trigger on new file creation" processes the note.
+ * A new note in the recap folder, from the recap template when one is set. The plugin fills the
+ * template's fields itself; other plugins' template commands are left as they are. The recap is
+ * still made inert (see `guard`), in case a plugin processes new notes.
  */
 async function createRecapNote(plugin: ClaudianCompanionPlugin, title: string, sessionId: string, block: string): Promise<TFile | undefined> {
 	const app = plugin.app;
@@ -125,20 +127,6 @@ async function createRecapNote(plugin: ClaudianCompanionPlugin, title: string, s
 		return undefined;
 	};
 
-	const templater = templaterOf(app);
-	if (template && templater) {
-		const parent = folder ? app.vault.getAbstractFileByPath(folder) : app.vault.getRoot();
-		try {
-			const made: unknown = await templater.create_new_note_from_template(template, parent instanceof TFolder ? parent : undefined, baseName(await freePath()), false);
-			if (made instanceof TFile) {
-				await app.vault.process(made, (text) => fillTemplate(text, values(made.basename), block));
-				return made;
-			}
-		} catch (e) {
-			new Notice(`Templater couldn't make the recap from its template: ${(e as Error).message}. Writing it without Templater.`);
-		}
-	}
-
 	const templateText = template ? await app.vault.read(template) : undefined;
 	// Another plugin or a sync can still take the name first: list again and retry.
 	for (let attempt = 1; ; attempt++) {
@@ -166,13 +154,6 @@ function coreTemplateFormats(app: App): { date: string; time: string } {
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	const options = (app as any).internalPlugins?.getPluginById?.("templates")?.instance?.options;
 	return { date: options?.dateFormat || "YYYY-MM-DD", time: options?.timeFormat || "HH:mm" };
-}
-
-/** Templater's engine, when Templater is installed and enabled. */
-function templaterOf(app: App): { create_new_note_from_template: (...a: unknown[]) => Promise<unknown> } | undefined {
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	const templater = (app as any).plugins?.plugins?.["templater-obsidian"]?.templater;
-	return typeof templater?.create_new_note_from_template === "function" ? templater : undefined;
 }
 
 /** Pick a session to recap: the one the call view shows first, then the board's order. */

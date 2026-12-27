@@ -78,7 +78,7 @@ Claude Code keeps each plan in a Markdown file in `~/.claude/plans`, named `<wor
 
 The plugin shows the plan file when there is one, and re-reads it when it changes. It finds the file from the transcript, or by the session id in its name, which also covers plans from early in a very long session. Only Markdown files directly in the plans folder are read, and only for reading. Without a file, the plan text from the transcript is shown.
 
-*Save as note* creates a new note each time (`Title.md`, then `Title 2.md`…) and opens it. The frontmatter works with Bases:
+*Save as note* creates a new note each time (`Title.md`, then `Title 2.md`…) and opens it. Note names, for plans and recaps, leave out characters that file names and links can't hold, backticks and invisible characters, and a leading `=` or `$=`. So a template that puts the note's name in a code span can't turn a title into a Dataview query. The frontmatter works with Bases:
 
 ```yaml
 title: "Get the hotkeys into the menu"
@@ -100,6 +100,8 @@ Save a recap with the 📄 button on a session's card on the board, the same but
 - the files Claude changed (successful writes and edits only) and read, as `[[wikilinks]]` for files in the vault, else as paths;
 - calls and failures per tool, and the errors, each with its first line;
 - the last to-do list (TodoWrite), the sub-agents, and the plan, in a folded callout.
+
+**Quoted text is shown, never rendered.** Prompts and the plan are in code blocks, and to-dos, sub-agent names and errors in inline code. So nothing a session quoted can embed a note, load an image or a web page, or run a query when you open the recap. Text that is still Markdown (the title, the summary table, properties) is guarded so it can't start a query or a template command.
 
 The note's frontmatter works with Bases:
 
@@ -123,7 +125,7 @@ files: ["[[Notes/Inbox]]", /path/outside/the/vault.txt]
 
 **Saving again** finds the note by its `session_id`, wherever you moved it, and updates it: the recap sits between `<!-- claudian-companion:recap -->` markers, and only that part and these properties change. Text you add outside the markers, and other properties, are kept. If you delete the markers, the next save adds the recap at the end. Right after Obsidian starts, or after a note was moved or edited outside Obsidian, its index can be out of date: notes it hasn't read and notes in the recap folder are then read directly. A recap note elsewhere that was edited outside Obsidian may be missed until Obsidian has indexed it, and a second note made.
 
-**Template:** a new recap can start from a note (the *Recap template* setting: a vault path or note name). `{{recap}}` marks where the recap goes, else it goes at the end. `{{title}}`, `{{date}}`, `{{time}}` (with formats, e.g. `{{date:YYYY-MM-DD}}`, defaulting to core Templates' formats) and `{{session_id}}` are filled in. When Templater is enabled, its commands then run in the new note. The template is used only when the note is created.
+**Template:** a new recap can start from a note (the *Recap template* setting: a vault path or note name). `{{recap}}` marks where the recap goes, else it goes at the end. `{{title}}`, `{{date}}`, `{{time}}` (with formats, e.g. `{{date:YYYY-MM-DD}}`, defaulting to core Templates' formats) and `{{session_id}}` are filled in. Nothing else in the template is run: other plugins' template commands, such as Templater's, stay as written. The template is used only when the note is created.
 
 ## Background command output
 

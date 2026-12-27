@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_TEXT_LIMITS } from "../src/data/types";
 import { ReplayPlayer, ReplaySource, buildTimeline } from "../src/data/replay";
 import { vaultRelative } from "../src/data/paths";
+import { parseYaml } from "obsidian";
 import { RECAP_END, RECAP_START, RecapData, collectRecap, fillTemplate, guard, localDateTime, mergeRecap, noteSessionId, recapMarkdown, recapProperties, vaultLinker } from "../src/recap/buildRecap";
 
 const T0 = Date.parse("2026-12-19T10:00:00Z");
@@ -106,12 +107,12 @@ describe("recap notes", () => {
 		const md = recapMarkdown(recap(session()), links);
 		expect(md.startsWith(RECAP_START + "\n# Tidy the notes")).toBe(true);
 		expect(md.endsWith(RECAP_END)).toBe(true);
-		expect(md).toContain("> Tidy the notes");
+		expect(md).toContain("```text\nTidy the notes\n```");
 		expect(md).toContain("- [[Notes/Inbox|Inbox]] · 1 change");
 		expect(md).toContain("| Edit | 2 | 1 |");
 		expect(md).toContain("Edit: `String to replace not found in file.`");
-		expect(md).toContain("- [x] Sort inbox");
-		expect(md).toContain("- [ ] File notes *(in progress)*");
+		expect(md).toContain("- [x] `Sort inbox`");
+		expect(md).toContain("- [ ] `File notes` *(in progress)*");
 		expect(md).not.toContain("## Plan");
 	});
 
@@ -235,8 +236,10 @@ describe("recap second review", () => {
 		d.plan = "~~~dataview\nLIST\n~~~";
 		const md = recapMarkdown(d, vaultLinker(VAULT));
 		expect(md).not.toMatch(/`\$=|`=|```dataviewjs|~~~dataview/);
-		expect(md).toContain("> ```\u200bdataviewjs");
-		expect(md).toContain("> ~~~\u200bdataview");
+		// Inside the prompt's own longer fence, and the plan's (quoted in its callout).
+		expect(md).toContain("````text\n");
+		expect(md).toContain("\n```\u200bdataviewjs\n");
+		expect(md).toContain("> ```markdown\n> ~~~\u200bdataview");
 	});
 
 	it("find the recap block by whole marker lines, outside code", () => {
@@ -254,8 +257,8 @@ describe("recap third review", () => {
 	it("make code-running fences, multi-line spans and <code> inert in any container", () => {
 		const d = recap([user("Steps:\n- ```dataviewjs\n  dv.paragraph(1)\n  ```\n\nand `\n$= dv.pages()` and <code>$= 1</code>", 0), say("ok", 1)]);
 		const md = recapMarkdown(d, vaultLinker(VAULT));
-		expect(md).toContain("> - ```\u200bdataviewjs");
-		expect(md).toMatch(/`\n> \u200b\$= dv\.pages\(\)`/);
+		expect(md).toContain("- ```\u200bdataviewjs");
+		expect(md).toMatch(/`\n\u200b\$= dv\.pages\(\)`/);
 		expect(md).not.toMatch(/<code/i);
 		expect(md).toContain("<\u200bcode>");
 		expect(guard("text ```js-engine\nx```")).toBe("text ```\u200bjs-engine\nx```");
@@ -277,11 +280,35 @@ describe("recap third review", () => {
 	});
 
 	it("read the session id from a note's own frontmatter", () => {
-		expect(noteSessionId("---\ntitle: x\nsession_id: abc-1\n---\nbody")).toBe("abc-1");
-		expect(noteSessionId('---\nsession_id: "abc-2"\n---\n')).toBe("abc-2");
-		expect(noteSessionId("---\r\nsession_id: 'abc-3' # mine\r\n---\r\n")).toBe("abc-3");
-		expect(noteSessionId("---\nsession_id:\n---\n")).toBeUndefined();
-		expect(noteSessionId("session_id: abc\n")).toBeUndefined(); // not frontmatter
+		const id = (text: string) => noteSessionId(text, parseYaml);
+		expect(id("---\ntitle: x\nsession_id: abc-1\n---\nbody")).toBe("abc-1");
+		expect(id('---\nsession_id: "abc-2"\n---\n')).toBe("abc-2");
+		expect(id("---\r\nsession_id: 'abc-3' # mine\r\n---\r\n")).toBe("abc-3");
+		expect(id("---\nsession_id:\n---\n")).toBeUndefined();
+		expect(id("session_id: abc\n")).toBeUndefined(); // not frontmatter
+	});
+
+	it("reads the session id in any valid YAML style (#54)", () => {
+		const id = (text: string) => noteSessionId(text, parseYaml);
+		expect(id('---\n"session_id": abc-4\n---\n')).toBe("abc-4");
+		expect(id("---\n'session_id': 'abc-5'\n---\n")).toBe("abc-5");
+		expect(id("---\nsession_id: |-\n  abc-6\n---\n")).toBe("abc-6");
+		expect(id("---\nsession_id: >\n  abc-7\n---\n")).toBe("abc-7");
+		expect(id("---\n# a comment\nsession_id: abc-8 # and another\ntags: [a, b]\n---\n")).toBe("abc-8");
+		expect(id("---\n{ session_id: abc-9, title: x }\n---\n")).toBe("abc-9");
+		expect(id("---\nsession_id: 12345\n---\n")).toBe("12345");
+		// A value with a colon or hash inside quotes stays whole.
+		expect(id('---\nsession_id: "a:b#c"\n---\n')).toBe("a:b#c");
+	});
+
+	it("finds no session id in malformed or unusual frontmatter, without throwing", () => {
+		const id = (text: string) => noteSessionId(text, parseYaml);
+		expect(id("---\nsession_id: [unclosed\n---\n")).toBeUndefined();
+		expect(id("---\n- session_id: abc\n---\n")).toBeUndefined(); // a list, not a mapping
+		expect(id("---\nsession_id:\n  nested: abc\n---\n")).toBeUndefined();
+		expect(id("---\nsession_id: true\n---\n")).toBeUndefined();
+		expect(id("---\njust text\n---\n")).toBeUndefined();
+		expect(noteSessionId("---\nsession_id: abc\n---\n", () => { throw new Error("bad"); })).toBeUndefined();
 	});
 });
 
@@ -336,3 +363,73 @@ describe("recap fifth review", () => {
 	});
 });
 
+describe("transcript text in recaps is inert by construction (#55)", () => {
+	/** Text a transcript could hold that would run, load or render if a recap rendered it. */
+	const ATTACKS = [
+		"`$= dv.pages().length` and `= this.file.name`",
+		"<% tp.system.prompt() %>",
+		"```dataviewjs\ndv.paragraph(1)\n```",
+		"~~~datacorejsx\nreturn 1\n~~~",
+		"```js-engine\nreturn 1\n```",
+		"<code>$= 1</code>",
+		"![](https://example.com/pixel.png) ![[secret.png]] <img src=x> <iframe src=x></iframe>",
+		"````\nescaped? ![](https://example.com/after-fence.png)\n````",
+		"<!-- claudian-companion:recap -->",
+	].join("\n");
+
+	/** The lines of `md` outside fenced code blocks (quote markers removed), with inline code spans taken out. */
+	function rendered(md: string): string[] {
+		const out: string[] = [];
+		let fence: string | undefined;
+		for (const raw of md.split("\n")) {
+			const line = raw.replace(/^(?:> ?)+/, "");
+			const run = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+			if (fence) {
+				if (run && run[0] === fence[0] && run.length >= fence.length && line.trim() === run) fence = undefined;
+				continue;
+			}
+			if (run) {
+				fence = run;
+				continue;
+			}
+			out.push(line.replace(/(`+)[\s\S]*?\1/g, ""));
+		}
+		expect(fence, "every fence is closed").toBeUndefined();
+		return out;
+	}
+
+	function attacked(): string {
+		const d = recap([user(ATTACKS, 0), say("ok", 1)]);
+		d.plan = `# Plan\n${ATTACKS}`;
+		d.todos = [{ content: ATTACKS, status: "in_progress" }];
+		d.agents = [{ name: ATTACKS, outputTokens: 1, failed: 0, finished: true }];
+		return recapMarkdown(d, vaultLinker(VAULT));
+	}
+
+	it("puts prompts and the plan in fences the text can't close", () => {
+		const md = attacked();
+		expect(md).toMatch(/^`{5}text$/m); // longer than the prompt's own four-backtick run
+		expect(md).toMatch(/^> `{5}markdown$/m);
+		// Nothing quoted renders: no images, embeds, HTML or links outside code.
+		const outside = rendered(md).join("\n");
+		expect(outside).not.toMatch(/!\[|<img|<iframe|<code|<%|https:\/\/example\.com/i);
+	});
+
+	it("leaves no Dataview, Datacore, JS Engine or Templater trigger anywhere", () => {
+		const md = attacked();
+		expect(md).not.toMatch(/(`+[\s>]*|^[ \t>]*(?:[-*+][ \t]+)?)\$?=/m);
+		expect(md).not.toMatch(/(`{3,}|~{3,})[ \t]*(dataview|datacore|js-engine)/i);
+		expect(md).not.toMatch(/<%|<code/i);
+		// The recap block can't be ended early.
+		expect(md.match(/<!-- claudian-companion:recap -->/g)).toHaveLength(1);
+	});
+
+	it("shows to-dos and sub-agent names as inline code, sized to their backticks", () => {
+		const d = recap([user("Go", 0)]);
+		d.todos = [{ content: "Run ``npm test``", status: "completed" }];
+		d.agents = [{ name: "**bold** [[link]]", outputTokens: 1, failed: 0, finished: true }];
+		const md = recapMarkdown(d, vaultLinker(VAULT));
+		expect(md).toContain("- [x] ``` Run ``npm test`` ```");
+		expect(md).toContain("- `**bold** [[link]]` · ");
+	});
+});
