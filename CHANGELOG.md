@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.3.1](https://github.com/travish/obsidian-claudian-companion/compare/0.3.0...0.3.1) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* **recap:** fill recap templates without Templater ([#106](https://github.com/travish/obsidian-claudian-companion/issues/106))
+* **recap:** fill recap templates without Templater ([#105](https://github.com/travish/obsidian-claudian-companion/issues/105))
+* **recap:** Templater commands in a recap template no longer run when a recap is saved.
+
+### Features
+
+* **recap:** fill recap templates without Templater ([ea2091f](https://github.com/travish/obsidian-claudian-companion/commit/ea2091f905934be4eb7973902380222c2ebf2391)), refs [#100](https://github.com/travish/obsidian-claudian-companion/issues/100)
+* **recap:** show transcript text in recaps only as inert code ([76a129f](https://github.com/travish/obsidian-claudian-companion/commit/76a129fb3d1691586c38e9c69c555fb3c9a856eb)), refs [#55](https://github.com/travish/obsidian-claudian-companion/issues/55)
+
+
+### Bug Fixes
+
+* **recap:** keep code out of recap and plan note names ([f0d49ff](https://github.com/travish/obsidian-claudian-companion/commit/f0d49ff7011a6e47b4fa5dcb377ab384bff19824)), refs [#53](https://github.com/travish/obsidian-claudian-companion/issues/53)
+* **recap:** read a recap note's session_id by parsing its YAML ([038aaab](https://github.com/travish/obsidian-claudian-companion/commit/038aaab23ea869dc5ef1f4628a006d6593daf08f)), refs [#54](https://github.com/travish/obsidian-claudian-companion/issues/54)
+
+
+### Build System
+
+* **deps-dev:** move to TypeScript 7 ([dadc961](https://github.com/travish/obsidian-claudian-companion/commit/dadc961258b789341149293260faefc3124e0be5))
+
 ## [0.3.0](https://github.com/travish/obsidian-claudian-companion/compare/0.2.0...0.3.0) (2026-12-25)
 
 

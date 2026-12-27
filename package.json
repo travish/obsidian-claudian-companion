@@ -1,6 +1,6 @@
 {
   "name": "obsidian-claudian-companion",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "A live view of your Claude Code / Claudian sessions: sessions board and a live 'call' with your agents.",
   "main": "main.js",
   "type": "module",
@@ -27,7 +27,7 @@
     "husky": "^9.1.7",
     "obsidian": "latest",
     "tslib": "^2.8.0",
-    "typescript": "^5.6.0",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2",
     "yaml": "^2.9.1"
   }
