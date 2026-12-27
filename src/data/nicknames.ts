@@ -37,14 +37,17 @@ function hash(s: string): number {
 
 /**
  * Nicknames for a session's sub-agents. Each agent starts from the name its id hashes to; one
- * taken by an agent that appeared earlier moves it on to the next free name, and once every name
+ * taken by an agent that was active earlier (agents not active yet come last) moves it on to the next free name, and once every name
  * is taken they repeat with a number ("Robin 2"). The same session always gives the same names.
  */
 export function assignNicknames(agents: Agent[], list: string[]): Map<string, string> {
 	const names = list.length ? list : BUILT_IN_NICKNAMES;
 	const out = new Map<string, string>();
 	const used = new Set<string>();
-	const subs = agents.filter((a) => !a.isMain).sort((a, b) => a.firstActivity - b.firstActivity || a.id.localeCompare(b.id));
+	// An agent with no activity yet (firstActivity 0) goes last: sorted first, it would claim a name
+	// before agents already shown and then move once its first activity is known.
+	const started = (a: Agent) => (a.firstActivity > 0 ? a.firstActivity : Infinity);
+	const subs = agents.filter((a) => !a.isMain).sort((a, b) => started(a) - started(b) || a.id.localeCompare(b.id));
 	for (const a of subs) {
 		const own = a.nickname?.trim();
 		if (own && !used.has(own.toLowerCase())) {

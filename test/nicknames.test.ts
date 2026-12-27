@@ -68,3 +68,24 @@ describe("nickname settings", () => {
 		expect(subagentNaming({ subagentNames: "bogus" as never })).toBe("description");
 	});
 });
+
+describe("nicknames for agents not active yet", () => {
+	it("don't take a name from an agent already shown, and don't move it once they act", () => {
+		// Two names, so every id hashes onto one of them: find a new id that hashes to the active agent's name.
+		const list = ["Ada", "Grace"];
+		const active = sub("active", "Shown already", undefined, 100);
+		const shown = assignNicknames([active], list).get("active")!;
+		let id = "";
+		for (let i = 0; !id; i++) if (assignNicknames([sub(`new${i}`, "x", undefined, 1)], list).get(`new${i}`) === shown) id = `new${i}`;
+
+		const spawned = sub(id, "Just started", undefined, 0);
+		const before = assignNicknames([active, spawned], list);
+		expect(before.get("active")).toBe(shown);
+		expect(before.get(id)).not.toBe(shown);
+
+		spawned.firstActivity = 200;
+		const after = assignNicknames([active, spawned], list);
+		expect(after.get("active")).toBe(shown);
+		expect(after.get(id)).toBe(before.get(id));
+	});
+});
