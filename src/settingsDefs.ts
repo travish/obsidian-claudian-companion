@@ -1,4 +1,5 @@
 import { t } from "./i18n";
+import type { SubagentNaming } from "./data/nicknames";
 import type { SettingDefinitionControl, SettingDefinitionGroup, SettingDefinitionItem, SettingDefinitionRender } from "obsidian";
 import { parseClock } from "./data/needsYou";
 import { DEFAULT_WINDOW, LARGE_WINDOW, parseOverrides } from "./data/models";
@@ -35,6 +36,10 @@ export interface CompanionSettings {
 	quietEnd: string;
 	/** Context window overrides, one `model = tokens` per line (see data/models.ts). */
 	contextWindows: string;
+	/** What sub-agents are called on the call (#17). */
+	subagentNames: SubagentNaming;
+	/** The user's nicknames, one per line or comma-separated; empty: the built-in list. */
+	nicknames: string;
 	/** Vault folder of images to use as avatars on the call (#16); empty: the built-in avatars. */
 	avatarFolder: string;
 	/** Vault folder that "Save as note" writes plans to. */
@@ -70,6 +75,8 @@ export const DEFAULT_SETTINGS: CompanionSettings = {
 	quietStart: "22:00",
 	quietEnd: "07:00",
 	contextWindows: "",
+	subagentNames: "description",
+	nicknames: "",
 	avatarFolder: "",
 	planFolder: "Claude plans",
 	recapFolder: "Claude recaps",
@@ -104,7 +111,13 @@ export function leadName(s: Pick<CompanionSettings, "leadName">): string {
 	return !name || name === DEFAULT_SETTINGS.leadName ? t("call.lead") : name;
 }
 
+/** The sub-agent naming setting, or the default when the stored value isn't one of the choices. */
+export function subagentNaming(s: Pick<CompanionSettings, "subagentNames">): SubagentNaming {
+	return s.subagentNames === "type" || s.subagentNames === "nickname" ? s.subagentNames : "description";
+}
+
 export function storedValue(key: string, value: unknown): unknown {
+	if (key === "subagentNames") return value === "description" || value === "type" || value === "nickname" ? value : undefined;
 	if (key === "leadName") return typeof value === "string" ? value.slice(0, LEAD_NAME_MAX) : undefined;
 	if (key === "quietStart" || key === "quietEnd") return typeof value === "string" && parseClock(value) !== undefined ? value.trim() : undefined;
 	if (NUMBER_KEYS.has(key as SettingKey)) {
@@ -173,6 +186,24 @@ export function settingDefinitions(sendTestNotification: () => void): SettingDef
 				slider("pollMs", t("settings.poll"), undefined, 500, 10000, 500),
 				toggle("statusBar", t("settings.statusBar")),
 				text("leadName", t("settings.leadName"), t("settings.leadName.desc"), t("call.lead")),
+				{
+					name: t("settings.subagentNames"),
+					desc: t("settings.subagentNames.desc"),
+					control: {
+						type: "dropdown",
+						key: "subagentNames",
+						options: {
+							description: t("settings.subagentNames.description"),
+							type: t("settings.subagentNames.type"),
+							nickname: t("settings.subagentNames.nickname"),
+						},
+					},
+				},
+				{
+					name: t("settings.nicknames"),
+					desc: t("settings.nicknames.desc"),
+					control: { type: "textarea", key: "nicknames", placeholder: "Ada, Grace, Linus", rows: 3 },
+				},
 				{
 					name: t("settings.avatarFolder"),
 					desc: t("settings.avatarFolder.desc"),

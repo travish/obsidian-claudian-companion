@@ -20,6 +20,8 @@ import { vaultRelative } from "../data/paths";
 import { t, tn } from "../i18n";
 import { leadName } from "../settingsDefs";
 import { AVATAR_EXTENSIONS, AvatarImage, AvatarSet } from "../ui/avatars";
+import { parseNicknames, subagentNames } from "../data/nicknames";
+import { subagentNaming } from "../settingsDefs";
 
 const SPEAKING_MS = 8_000;
 const HIDE_FINISHED_MS = 2 * 60_000;
@@ -72,6 +74,8 @@ export class CallView extends ItemView {
 	private showFinished = false;
 	/** The avatar folder's images (#16), read again when the folder or a file in it changes. */
 	private avatars?: { folder: string; set: AvatarSet };
+	/** Sub-agents' names under the naming setting (#17), worked out once per redraw. */
+	private names?: { model: SessionModel; sig: string; names: Map<string, string> };
 	/** Avatar images that failed to load: drawn as the built-in avatar instead. */
 	private brokenAvatars = new Set<string>();
 	private screenKey = "";
@@ -189,6 +193,7 @@ export class CallView extends ItemView {
 			app: this.app,
 			component: this,
 			leadName: () => leadName(this.plugin.settings),
+			agentName: (model, agent) => this.agentName(model, agent),
 			contextOverrides: () => overridesFrom(this.plugin.settings.contextWindows),
 			showTool: (id) => {
 				this.screenToolId = id;
@@ -219,6 +224,18 @@ export class CallView extends ItemView {
 		this.registerEvent(this.app.vault.on("modify", (f) => onVaultChange(f)));
 		this.registerEvent(this.app.vault.on("rename", (f, old) => onVaultChange(f, old)));
 		this.render();
+	}
+
+	/** What an agent is called on the call: the lead name, or a sub-agent's description, type or nickname. */
+	private agentName(model: SessionModel, a: Agent): string {
+		if (a.isMain) return leadName(this.plugin.settings);
+		const s = this.plugin.settings;
+		let sig = `${subagentNaming(s)}\n${s.nicknames}`;
+		for (const x of model.agents.values()) sig += `\n${x.id}:${x.type ?? ""}:${x.nickname ?? ""}:${x.firstActivity}:${x.name}`;
+		if (this.names?.model !== model || this.names.sig !== sig) {
+			this.names = { model, sig, names: subagentNames([...model.agents.values()], subagentNaming(s), parseNicknames(s.nicknames)) };
+		}
+		return this.names.names.get(a.id) ?? a.name;
 	}
 
 	/** The avatar folder's images, or undefined when the setting is empty or not a vault folder. */
@@ -413,7 +430,7 @@ export class CallView extends ItemView {
 		const image = avatars?.pick({
 			isMain: a.isMain,
 			key: a.isMain ? v.model.id : a.id,
-			names: a.isMain ? [leadName(this.plugin.settings)] : [a.name, a.type],
+			names: a.isMain ? [leadName(this.plugin.settings)] : [this.agentName(v.model, a), a.name, a.type],
 		});
 		const avatarEl = tile.createDiv({ cls: a.isMain ? "cc-avatar is-lead" : "cc-avatar" });
 		if (image && !this.brokenAvatars.has(image.src)) {
@@ -429,8 +446,10 @@ export class CallView extends ItemView {
 		} else avatar(avatarEl, a.isMain);
 		const body = tile.createDiv({ cls: "cc-tile-body" });
 		const name = body.createDiv({ cls: "cc-tile-name" });
-		name.createSpan({ text: a.isMain ? leadName(this.plugin.settings) : a.name });
-		if (a.type) name.createSpan({ cls: "cc-muted cc-tile-type", text: a.type });
+		const shown = this.agentName(v.model, a);
+		// A nickname or type hides the task description: it stays in the tooltip.
+		name.createSpan({ text: shown, attr: shown !== a.name ? { title: a.name } : {} });
+		if (a.type && a.type !== shown) name.createSpan({ cls: "cc-muted cc-tile-type", text: a.type });
 		const status = body.createDiv({ cls: "cc-tile-status" });
 		if (running) {
 			status.setText(`${toolSummary(running.name, running.input)} · ${duration(now - running.start)}`);
@@ -446,7 +465,7 @@ export class CallView extends ItemView {
 
 		const info = tile.createEl("button", {
 			cls: "clickable-icon cc-tile-info" + (this.inspectAgent === a.id ? " is-active" : ""),
-			attr: { "aria-label": this.inspectAgent === a.id ? t("call.closeInspector") : a.isMain ? t("call.inspectLead") : t("call.inspect", { name: a.name }) },
+			attr: { "aria-label": this.inspectAgent === a.id ? t("call.closeInspector") : a.isMain ? t("call.inspectLead") : t("call.inspect", { name: shown }) },
 		});
 		setIcon(info, "info");
 		info.onclick = (ev) => {
@@ -581,7 +600,7 @@ export class CallView extends ItemView {
 		const bar = screen.createDiv({ cls: "cc-screen-bar" });
 		const who = v.model.agents.get(call.agentId);
 		bar.createSpan({ cls: "cc-screen-tool", text: call.name });
-		bar.createSpan({ cls: "cc-muted", text: who?.isMain ? leadName(this.plugin.settings) : who?.name ?? "" });
+		bar.createSpan({ cls: "cc-muted", text: who ? this.agentName(v.model, who) : "" });
 		if (task) {
 			bar.createSpan({ cls: "cc-screen-bg", text: t("call.background") });
 			// The output file holds what the command printed by now, not by the moment replayed.
@@ -634,7 +653,7 @@ export class CallView extends ItemView {
 			const clipped = maxChars > 0 && flat.length > maxChars;
 			const row = ticker.createDiv({ cls: `cc-line cc-line-${e.kind}${open ? " is-expanded" : ""}` });
 			const a = v.model.agents.get(e.agentId);
-			const who = e.kind === "prompt" ? (e.agentId === MAIN_AGENT ? t("call.you") : t("call.brief")) : a?.isMain ? leadName(this.plugin.settings) : a?.name ?? t("call.agent");
+			const who = e.kind === "prompt" ? (e.agentId === MAIN_AGENT ? t("call.you") : t("call.brief")) : a ? this.agentName(v.model, a) : t("call.agent");
 			row.createSpan({ cls: "cc-line-who", text: who });
 			const body = row.createDiv({ cls: "cc-line-text" });
 			if (open) {

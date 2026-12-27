@@ -209,6 +209,7 @@
   display: flex; flex-direction: column; gap: var(--size-4-2); max-height: 50vh; overflow: auto; flex: none;
 }
 .cc-inspector-head { display: flex; align-items: center; gap: var(--size-4-2); }
+.cc-inspector-desc { margin-top: var(--size-2-2); font-size: var(--font-ui-smaller); overflow-wrap: anywhere; }
 .cc-inspector-title { font-weight: var(--font-semibold); font-size: var(--font-ui-medium); }
 .cc-inspector-close { margin-left: auto; }
 .cc-inspector-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: var(--size-4-2); }
