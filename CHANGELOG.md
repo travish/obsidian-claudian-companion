@@ -12,21 +12,13 @@
 ### Features
 
 * **recap:** fill recap templates without Templater ([ea2091f](https://github.com/travish/obsidian-claudian-companion/commit/ea2091f905934be4eb7973902380222c2ebf2391)), refs [#100](https://github.com/travish/obsidian-claudian-companion/issues/100)
-* **recap:** fill recap templates without Templater ([#105](https://github.com/travish/obsidian-claudian-companion/issues/105)) ([2aa3cfc](https://github.com/travish/obsidian-claudian-companion/commit/2aa3cfcb12317b2a170648daf0001739384c43c5))
-* **recap:** fill recap templates without Templater ([#106](https://github.com/travish/obsidian-claudian-companion/issues/106)) ([5f492ac](https://github.com/travish/obsidian-claudian-companion/commit/5f492ac055f6ac606dc36d9c946a7134819c9be6))
 * **recap:** show transcript text in recaps only as inert code ([76a129f](https://github.com/travish/obsidian-claudian-companion/commit/76a129fb3d1691586c38e9c69c555fb3c9a856eb)), refs [#55](https://github.com/travish/obsidian-claudian-companion/issues/55)
-* **recap:** show transcript text in recaps only as inert code ([#103](https://github.com/travish/obsidian-claudian-companion/issues/103)) ([a8c6378](https://github.com/travish/obsidian-claudian-companion/commit/a8c637842c785539dadfaef8c9bf61ac8389a504))
-* **recap:** show transcript text in recaps only as inert code ([#104](https://github.com/travish/obsidian-claudian-companion/issues/104)) ([5cf3d04](https://github.com/travish/obsidian-claudian-companion/commit/5cf3d04a0132fce6615bd2f7b6fdb21a9feedb7d))
 
 
 ### Bug Fixes
 
 * **recap:** keep code out of recap and plan note names ([f0d49ff](https://github.com/travish/obsidian-claudian-companion/commit/f0d49ff7011a6e47b4fa5dcb377ab384bff19824)), refs [#53](https://github.com/travish/obsidian-claudian-companion/issues/53)
-* **recap:** keep code out of recap and plan note names ([#97](https://github.com/travish/obsidian-claudian-companion/issues/97)) ([55e89f9](https://github.com/travish/obsidian-claudian-companion/commit/55e89f9a13735197bd88e18ef8fc0b776a24bbcb))
-* **recap:** keep code out of recap and plan note names ([#99](https://github.com/travish/obsidian-claudian-companion/issues/99)) ([ab57196](https://github.com/travish/obsidian-claudian-companion/commit/ab571964a804b7dd2a2bd973d30492a113c69064))
 * **recap:** read a recap note's session_id by parsing its YAML ([038aaab](https://github.com/travish/obsidian-claudian-companion/commit/038aaab23ea869dc5ef1f4628a006d6593daf08f)), refs [#54](https://github.com/travish/obsidian-claudian-companion/issues/54)
-* **recap:** read a recap note's session_id by parsing its YAML ([#101](https://github.com/travish/obsidian-claudian-companion/issues/101)) ([80f1a61](https://github.com/travish/obsidian-claudian-companion/commit/80f1a619df02f904118a7fc895d4bf0fb3b8e659))
-* **recap:** read a recap note's session_id by parsing its YAML ([#102](https://github.com/travish/obsidian-claudian-companion/issues/102)) ([61f9519](https://github.com/travish/obsidian-claudian-companion/commit/61f9519dc5fa5252559d2f375e448a3c84693c4f))
 
 
 ### Build System
