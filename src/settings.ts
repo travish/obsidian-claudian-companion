@@ -41,6 +41,8 @@ export interface CompanionSettings {
 	recapFolder: string;
 	/** Note used as the template for new recaps (empty: none). */
 	recapTemplate: string;
+	/** Show the demo session instead of real sessions (#14). */
+	demo: boolean;
 }
 
 type NumericKey = "feedPreviewChars" | "feedPreviewLines" | "storedMessageChars" | "storedResultChars";
@@ -69,6 +71,7 @@ export const DEFAULT_SETTINGS: CompanionSettings = {
 	planFolder: "Claude plans",
 	recapFolder: "Claude recaps",
 	recapTemplate: "",
+	demo: false,
 };
 
 /** Whether Codex sessions are read: the setting, or by default whether Codex's folder exists. */
@@ -87,6 +90,15 @@ export class CompanionSettingTab extends PluginSettingTab {
 		const s = this.plugin.settings;
 		const save = async () => this.plugin.saveSettings();
 
+		new Setting(containerEl)
+			.setName("Demo mode")
+			.setDesc("Show a made-up session, played in a loop, instead of your sessions. No session folder is read while it's on, and it sends no alerts.")
+			.addToggle((t) =>
+				t.setValue(s.demo).onChange(async (v) => {
+					s.demo = v;
+					await save();
+				}),
+			);
 		new Setting(containerEl)
 			.setName("Claude folder")
 			.setDesc("Where Claude Code keeps its data. Leave empty for $CLAUDE_CONFIG_DIR or ~/.claude.")

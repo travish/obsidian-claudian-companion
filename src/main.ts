@@ -32,6 +32,7 @@ export default class ClaudianCompanionPlugin extends Plugin {
 		this.addCommand({ id: "replay-session", name: "Replay the session in the live call", callback: () => void this.replayShown() });
 		this.addCommand({ id: "save-recap", name: "Save session recap as note", callback: () => this.pickRecap() });
 		this.addCommand({ id: "refresh", name: "Refresh sessions now", callback: () => void this.store.poll() });
+		this.addCommand({ id: "toggle-demo", name: "Turn demo mode on or off", callback: () => void this.setDemo(!this.settings.demo) });
 		this.addCommand({ id: "test-notification", name: "Send a test notification", callback: () => this.sendTestNotification() });
 
 		this.statusBar = new StatusBar(this.addStatusBarItem(), this.store, () => void this.openBoard());
@@ -72,7 +73,16 @@ export default class ClaudianCompanionPlugin extends Plugin {
 			lookbackHours: s.lookbackHours,
 			leadName: s.leadName,
 			limits: { messageChars: s.storedMessageChars, resultChars: s.storedResultChars },
+			demo: s.demo,
 		};
+	}
+
+	/** Turn demo mode (#14) on or off. */
+	async setDemo(on: boolean) {
+		if (this.settings.demo === on) return;
+		this.settings.demo = on;
+		await this.saveSettings();
+		new Notice(on ? "Demo mode is on: the board and the live call show a made-up session." : "Demo mode is off.");
 	}
 
 	async loadSettings() {

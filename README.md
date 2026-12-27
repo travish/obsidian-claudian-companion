@@ -44,10 +44,11 @@ CLI sessions started in the vault folder show up too, and so do Codex sessions. 
 - *Claudian Companion: Save session recap as note*
 - *Claudian Companion: Refresh sessions now*
 - *Claudian Companion: Send a test notification*
+- *Claudian Companion: Turn demo mode on or off*
 
 ## Settings
 
-Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project, show Codex sessions (on when Codex's folder exists), Codex folder (default `$CODEX_HOME` or `~/.codex`), look-back window, follow newest session, idle threshold, refresh interval, status bar, lead agent name.
+Demo mode (off), Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project, show Codex sessions (on when Codex's folder exists), Codex folder (default `$CODEX_HOME` or `~/.codex`), look-back window, follow newest session, idle threshold, refresh interval, status bar, lead agent name.
 
 **Notifications:** on/off, desktop notifications (on), quiet hours (off; 22:00–07:00 by default), and a button to send a test notification.
 
@@ -58,6 +59,14 @@ Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project,
 **Recaps:** the folder new recaps go to (`Claude recaps`), and an optional template note.
 
 **Text limits:** feed preview length (300) and lines (3), stored message length (2000) and stored tool output length (6000); 0 means no limit.
+
+## Demo mode
+
+Demo mode shows a made-up session instead of yours. Use it to see what the plugin does before you've run an agent, to try the views, or to take screenshots that show none of your work. Turn it on with the *Demo mode* setting, the *Turn demo mode on or off* command, or the *Try the demo* button on an empty board; a banner on the board turns it off again.
+
+The session plays in a loop of two minutes. Claude is asked to change how a project shows dates: it keeps a to-do list, sends a sub-agent to find the code, reads and edits files, and runs the tests, which fail once. It then asks you a question, so for about 20 seconds the session needs you. After the answer it fixes the test, the tests pass, and it ends its turn.
+
+It is played through the same code that reads real transcripts, so the board, the live call, replay and recaps all work on it. While it's on, no session folder is read and no alerts are sent. *Send a test notification* still works, using the demo session. A recap of it is saved to your recap folder like any other.
 
 ## How state is worked out
 

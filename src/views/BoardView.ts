@@ -59,14 +59,27 @@ export class BoardView extends ItemView {
 			b.onclick = () => void this.revealClaudian();
 		}
 
+		if (store.demoMode) {
+			const demo = root.createDiv({ cls: "cc-demo-banner" });
+			demo.createSpan({ text: "Demo mode: a made-up session, played in a loop." });
+			const stop = demo.createEl("button", { text: "Stop the demo" });
+			stop.onclick = () => void this.plugin.setDemo(false);
+		}
 		if (store.lastError) root.createDiv({ cls: "cc-error", text: `Could not read sessions; showing the last successful read. ${store.lastError}` });
 		if (views.length === 0) {
-			root.createDiv({
+			// Demo mode was just turned on or off: the sessions to show aren't read yet.
+			if (store.loading) {
+				root.createDiv({ cls: "cc-empty", text: "Reading sessions…" });
+				return;
+			}
+			const empty = root.createDiv({
 				cls: "cc-empty",
 				text: `No ${this.plugin.store.codexEnabled ? "agent" : "Claude"} sessions in the last ${this.plugin.settings.lookbackHours}h for ${
 					this.plugin.settings.allProjects ? "any project" : "this vault"
 				}. Start a chat in Claudian or run claude in the vault folder.`,
 			});
+			const tryDemo = empty.createDiv({ cls: "cc-empty-actions" }).createEl("button", { text: "Try the demo" });
+			tryDemo.onclick = () => void this.plugin.setDemo(true);
 			return;
 		}
 
