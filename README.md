@@ -63,7 +63,7 @@ These come from [demo mode](#demo-mode), so the session is made up. GitHub shows
 - **Obsidian 1.8.7 or later, desktop only.** Older Obsidian versions get 0.3.1, the last release that supports them.
 - **Why desktop only:** the sessions are files that Claude Code and Codex write outside the vault, which the plugin reads with Node's file system. Obsidian on mobile has no access to them.
 - **What it reads, outside the vault (read-only):**
-  - the Claude folder (`$CLAUDE_CONFIG_DIR` or `~/.claude`): transcripts in `projects/`, live session status in `sessions/`, and plans in `plans/`;
+  - the Claude folders (`$CLAUDE_CONFIG_DIR` or `~/.claude`, plus any you list or that **Also read ~/.claude-\* folders** finds): transcripts in `projects/`, live session status in `sessions/`, and plans in `plans/`;
   - the output files of background commands, where a transcript names them;
   - the Codex folder (`$CODEX_HOME` or `~/.codex`), when Codex sessions are on: threads in `sessions/` and their names in `session_index.jsonl`.
 - **What it writes:** only notes in the vault (saved plans and recaps), through Obsidian's API. Nothing outside the vault.
@@ -90,7 +90,8 @@ Settings are grouped as in Obsidian's settings tab. In Obsidian 1.13 and later, 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | Demo mode | Off | Shows a made-up session instead of yours. See [Demo mode](#demo-mode). |
-| Claude folder | Empty | Where Claude Code keeps its data. Empty means `$CLAUDE_CONFIG_DIR`, or `~/.claude`. |
+| Claude folders | Empty | Where Claude Code keeps its data, one folder per line, e.g. one per Claude account (`~/.claude`, `~/.claude-work`). Empty means `$CLAUDE_CONFIG_DIR`, or `~/.claude`. A session found in more than one folder is shown once, read from the copy written to last, and its plans come from that folder. |
+| Also read ~/.claude-* folders | Off | Also read every folder in your home folder named like `.claude-work` that holds a Claude config (a `projects` folder). New ones are picked up within a minute. |
 | Show sessions from every project | Off | Off: only sessions whose working folder is this vault (Claudian chats, and terminal sessions started in the vault folder). |
 | Show Codex sessions | On if Codex's folder exists | Also shows Codex sessions whose working folder is this vault. |
 | Codex folder | Empty | Where Codex keeps its data. Empty means `$CODEX_HOME`, or `~/.codex`. |

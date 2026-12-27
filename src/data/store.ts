@@ -1,9 +1,9 @@
 import { t as translate } from "../i18n";
 import { Events } from "obsidian";
 import { promises as fsp } from "fs";
-import { join } from "path";
+import { dirname, join } from "path";
 import { HEAD_SCAN_BYTES, JsonlTail, applyRecord, linkSubagent, mergeHead, newSession, registerSubagent, scanHead, setTitle, SubagentMeta } from "./transcript";
-import { agentIdFromFile, encodeProjectDir, isMissing, listDirs, listFiles, readJson, resolveClaudeDir, sessionIdFromFile } from "./paths";
+import { FileInfo, agentIdFromFile, encodeProjectDir, isMissing, listDirs, listFiles, readJson, claudeDirsFromSetting, findExtraClaudeDirs, sessionIdFromFile, uniqueDirs } from "./paths";
 import { DemoSession } from "./demo";
 import { classifyWithReason, currentTool, indicators, ClassifyOptions } from "./state";
 import { CodexThread, LiveStatus, MAIN_AGENT, SessionModel, SessionView, STATE_ORDER, TextLimits } from "./types";
@@ -24,8 +24,14 @@ import {
 	resolveCodexHome,
 } from "./codex";
 
+/** How often `~/.claude-*` folders are looked for again. */
+const EXTRA_DIRS_MS = 60_000;
+
 export interface StoreOptions {
+	/** Claude config folders, one per line (#18); empty: $CLAUDE_CONFIG_DIR or ~/.claude. */
 	claudeDir: string;
+	/** Also read `~/.claude-*` folders that hold a Claude config. */
+	claudeDirsAuto?: boolean;
 	/** Absolute path of the vault, used to pick its project folder. */
 	vaultPath: string;
 	allProjects: boolean;
@@ -110,6 +116,7 @@ export class SessionStore extends Events {
 	setOptions(opts: StoreOptions) {
 		const rescope =
 			opts.claudeDir !== this.opts.claudeDir ||
+			!!opts.claudeDirsAuto !== !!this.opts.claudeDirsAuto ||
 			opts.allProjects !== this.opts.allProjects ||
 			opts.vaultPath !== this.opts.vaultPath ||
 			opts.limits.messageChars !== this.opts.limits.messageChars ||
@@ -156,8 +163,25 @@ export class SessionStore extends Events {
 		return !!this.opts.codex;
 	}
 
-	get claudeDir() {
-		return resolveClaudeDir(this.opts.claudeDir);
+	/** The first Claude config folder, for anything not tied to one session. */
+	get claudeDir(): string {
+		return claudeDirsFromSetting(this.opts.claudeDir)[0];
+	}
+
+	/** The Claude config folder a session was read from (its plans are there too). */
+	claudeDirOf(model: SessionModel): string {
+		return model.provider === "codex" || !model.projectDir ? this.claudeDir : dirname(dirname(model.projectDir));
+	}
+
+	/** `~/.claude-*` folders found, looked for again at most once a minute. */
+	private extraDirs = { at: 0, dirs: [] as string[] };
+
+	/** Every Claude config folder to read: the setting's, then any `~/.claude-*` found when that's on. */
+	async claudeDirs(now = Date.now()): Promise<string[]> {
+		const named = claudeDirsFromSetting(this.opts.claudeDir);
+		if (!this.opts.claudeDirsAuto) return named;
+		if (now - this.extraDirs.at > EXTRA_DIRS_MS) this.extraDirs = { at: now, dirs: await findExtraClaudeDirs() };
+		return uniqueDirs([...named, ...this.extraDirs.dirs]);
 	}
 
 	get classifyOptions(): ClassifyOptions {
@@ -215,10 +239,14 @@ export class SessionStore extends Events {
 		if (stale) void this.poll();
 	}
 
-	private async projectDirs(): Promise<string[]> {
-		const projects = join(this.claudeDir, "projects");
-		if (this.opts.allProjects) return listDirs(projects);
-		return [join(projects, encodeProjectDir(this.opts.vaultPath))];
+	private async projectDirs(claudeDirs: string[]): Promise<string[]> {
+		const out: string[] = [];
+		for (const root of claudeDirs) {
+			const projects = join(root, "projects");
+			if (this.opts.allProjects) out.push(...(await listDirs(projects)));
+			else out.push(join(projects, encodeProjectDir(this.opts.vaultPath)));
+		}
+		return out;
 	}
 
 	private async scan(): Promise<boolean> {
@@ -227,15 +255,30 @@ export class SessionStore extends Events {
 		let changed = false;
 		const seen = new Set<string>();
 
-		await this.readLive();
+		const claudeDirs = await this.claudeDirs();
+		await this.readLive(claudeDirs);
 
-		for (const dir of await this.projectDirs()) {
-			const files = await listFiles(dir, (n) => n.endsWith(".jsonl"));
-			for (const f of files) {
+		// A session id found in more than one folder (a copied or linked config) is read once: from
+		// the copy written to last.
+		const found = new Map<string, { f: FileInfo; dir: string }>();
+		for (const dir of await this.projectDirs(claudeDirs)) {
+			for (const f of await listFiles(dir, (n) => n.endsWith(".jsonl"))) {
 				if (f.mtimeMs < cutoff) continue;
 				const id = sessionIdFromFile(f.path);
+				const had = found.get(id);
+				if (!had || f.mtimeMs > had.f.mtimeMs) found.set(id, { f, dir });
+			}
+		}
+		{
+			for (const [id, { f, dir }] of found) {
 				seen.add(id);
 				let t = this.tracked.get(id);
+				// The newest copy moved to another folder: read that one from the start.
+				if (t?.claude && t.model.file !== f.path) {
+					this.tracked.delete(id);
+					t = undefined;
+					changed = true;
+				}
 				if (!t?.claude) {
 					t = {
 						model: newSession(id, f.path, dir, this.opts.limits),
@@ -527,15 +570,17 @@ export class SessionStore extends Events {
 		return this.codexNames.names;
 	}
 
-	private async readLive() {
+	private async readLive(claudeDirs: string[]) {
 		// Build a new map and swap it in only on success, so a failed read keeps the last known statuses.
 		const live = new Map<string, LiveStatus>();
-		const files = await listFiles(join(this.claudeDir, "sessions"), (n) => n.endsWith(".json"));
-		for (const f of files) {
-			const s = await readJson<LiveStatus>(f.path);
-			if (!s?.sessionId) continue;
-			if (s.pid && !pidAlive(s.pid)) continue;
-			live.set(s.sessionId, s);
+		for (const root of claudeDirs) {
+			const files = await listFiles(join(root, "sessions"), (n) => n.endsWith(".json"));
+			for (const f of files) {
+				const s = await readJson<LiveStatus>(f.path);
+				if (!s?.sessionId || live.has(s.sessionId)) continue;
+				if (s.pid && !pidAlive(s.pid)) continue;
+				live.set(s.sessionId, s);
+			}
 		}
 		this.live = live;
 	}

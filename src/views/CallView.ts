@@ -951,8 +951,9 @@ export class CallView extends ItemView {
 		});
 	}
 
-	private plansDir(): string {
-		return join(this.plugin.store.claudeDir, "plans");
+	/** The plans folder of the Claude config folder the session was read from. */
+	private plansDir(model: SessionModel): string {
+		return join(this.plugin.store.claudeDirOf(model), "plans");
 	}
 
 	/**
@@ -971,7 +972,7 @@ export class CallView extends ItemView {
 		void (async () => {
 			let changed = false;
 			try {
-				changed = await refreshPlanFile(state.lookup, this.plansDir(), id, v.model.plan?.path, Date.now(), PLAN_SEARCH_MS);
+				changed = await refreshPlanFile(state.lookup, this.plansDir(v.model), id, v.model.plan?.path, Date.now(), PLAN_SEARCH_MS);
 			} catch {
 				// The plans folder couldn't be listed; the transcript's text is shown meanwhile.
 			} finally {

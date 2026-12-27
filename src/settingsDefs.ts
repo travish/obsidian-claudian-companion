@@ -6,7 +6,10 @@ import { DEFAULT_WINDOW, LARGE_WINDOW, parseOverrides } from "./data/models";
 import { codexFolderExists } from "./data/codex";
 
 export interface CompanionSettings {
+	/** Claude config folders, one per line (#18); empty: $CLAUDE_CONFIG_DIR or ~/.claude. */
 	claudeDir: string;
+	/** Also read `~/.claude-*` folders that hold a Claude config. */
+	claudeDirsAuto: boolean;
 	allProjects: boolean;
 	/** Read Codex sessions too. Unset: on when Codex's folder exists. */
 	codexSessions: boolean | null;
@@ -56,6 +59,7 @@ export type SettingKey = keyof CompanionSettings;
 
 export const DEFAULT_SETTINGS: CompanionSettings = {
 	claudeDir: "",
+	claudeDirsAuto: false,
 	allProjects: false,
 	codexSessions: null,
 	codexHome: "",
@@ -172,7 +176,12 @@ export function settingDefinitions(sendTestNotification: () => void): SettingDef
 			id: "general",
 			items: [
 				toggle("demo", t("settings.demo"), t("settings.demo.desc")),
-				text("claudeDir", t("settings.claudeDir"), t("settings.claudeDir.desc"), "~/.claude"),
+				{
+					name: t("settings.claudeDir"),
+					desc: t("settings.claudeDir.desc"),
+					control: { type: "textarea", key: "claudeDir", placeholder: "~/.claude\n~/.claude-work", rows: 2 },
+				},
+				toggle("claudeDirsAuto", t("settings.claudeDirsAuto"), t("settings.claudeDirsAuto.desc")),
 				toggle("allProjects", t("settings.allProjects"), t("settings.allProjects.desc")),
 				toggle(
 					"codexSessions",
