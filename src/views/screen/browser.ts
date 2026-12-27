@@ -1,4 +1,5 @@
 import { safeUrl } from "../../data/toolResults";
+import { t } from "../../i18n";
 import { ToolRenderer, clipLines, externalLink, renderImage, str } from "./common";
 
 /** Browser-automation tools: Claude in Chrome, the built-in browser, Playwright, Puppeteer. */
@@ -35,5 +36,5 @@ export const browser: ToolRenderer = (el, call, ctx) => {
 	const pictured = !call.isError && renderImage(el, call, ctx);
 	// Screenshots usually come with a line of text; page reads with a lot.
 	if (call.result && call.result !== "[image]") el.createEl("pre", { cls: "cc-result", text: clipLines(call.result, pictured ? 6 : 60) });
-	else if (call.end === undefined) el.createDiv({ cls: "cc-muted", text: "running…" });
+	else if (call.end === undefined) el.createDiv({ cls: "cc-muted", text: t("screen.running") });
 };

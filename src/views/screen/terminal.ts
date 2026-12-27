@@ -1,4 +1,5 @@
 import { TestSummary, testSummaryText, testsFailed } from "../../data/testSummary";
+import { t } from "../../i18n";
 import { ToolRenderer, clipLines, str } from "./common";
 
 /** Fill a test summary line (or empty it when there is none). */
@@ -18,7 +19,7 @@ export const terminal: ToolRenderer = (el, call, ctx) => {
 	if (i.description) term.createDiv({ cls: "cc-muted", text: `# ${str(i.description)}` });
 	term.createDiv({ cls: "cc-cmd", text: (call.name === "PowerShell" ? "PS> " : "$ ") + str(i.command) });
 	if (ctx.background) {
-		term.createDiv({ cls: "cc-task-output", attr: { "aria-live": "off", tabindex: "0", "aria-label": "Command output" } });
+		term.createDiv({ cls: "cc-task-output", attr: { "aria-live": "off", tabindex: "0", "aria-label": t("screen.commandOutput") } });
 		if (ctx.background.running) term.createDiv({ cls: "cc-cursor", text: "▌" });
 	} else if (call.result !== undefined) term.createDiv({ text: clipLines(call.result) });
 	else term.createDiv({ cls: "cc-cursor", text: "▌" });

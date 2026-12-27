@@ -1,4 +1,5 @@
 import { Agent, SessionModel, ToolCall } from "./types";
+import { t } from "../i18n";
 
 /** What the inspector shows about one agent. Pure, so it can be unit-tested. */
 export interface AgentDetails {
@@ -60,14 +61,14 @@ export function agentDetails(model: SessionModel, agentId: string, now: number, 
 	return {
 		agent,
 		brief,
-		briefLabel: agent.isMain ? "Latest prompt" : "Brief",
+		briefLabel: agent.isMain ? t("inspector.latestPrompt") : t("inspector.brief"),
 		report,
-		reportLabel: agent.isMain ? "Last message" : "Report",
+		reportLabel: agent.isMain ? t("inspector.lastMessage") : t("inspector.report"),
 		running,
 		startedAt,
 		durationMs: startedAt && endAt >= startedAt ? endAt - startedAt : undefined,
 		tools,
-		totalTools: tools.reduce((n, t) => n + t.count, 0),
+		totalTools: tools.reduce((n, tool) => n + tool.count, 0),
 		failedTools: agent.failedTools,
 		recent,
 	};
