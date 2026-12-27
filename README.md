@@ -100,6 +100,8 @@ Settings are grouped as in Obsidian's settings tab. In Obsidian 1.13 and later, 
 | Refresh interval (ms) | 2000 | How often session files are checked for changes (500 to 10,000). |
 | Status bar counts | On | Shows session counts in the status bar. |
 | Lead agent name | Lead | What the main agent is called on the call. |
+| Sub-agent names | Task description | What sub-agents are called on the live call: their task description, their agent type, or a nickname. The description stays in the tooltip and the inspector. |
+| Nicknames | (empty) | Your own nicknames, one per line or separated by commas. Empty: a built-in list of bird names. |
 | Avatar folder | (empty) | A vault folder of images to use as avatars on the live call. See [Avatars](#avatars). |
 
 **Notifications**
@@ -135,6 +137,15 @@ Settings are grouped as in Obsidian's settings tab. In Obsidian 1.13 and later, 
 | Feed preview lines | 3 | Lines shown for a collapsed line in the feed. |
 | Stored message length | 2000 | Characters kept per message when transcripts are read. Changing it reads the sessions again. |
 | Stored tool output length | 6000 | Characters kept per tool result, for the shared screen. Changing it reads the sessions again. |
+
+## Sub-agent names
+
+Sub-agents are named after their task description, which is long and different every time. **Sub-agent names** can show their agent type (`Explore`) or a nickname instead:
+
+- Each sub-agent keeps the same nickname for the whole session, and two agents in a session never share one. When the list runs out, names repeat with a number ("Robin 2").
+- Codex gives its sub-agents nicknames of its own. Those are used first.
+- The full description is still in the name's tooltip and under the name in the inspector.
+- An image in the avatar folder can be named after a nickname too (`Ada.png`).
 
 ## Avatars
 
