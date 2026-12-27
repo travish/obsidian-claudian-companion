@@ -1,5 +1,5 @@
 import esbuild from "esbuild";
-import builtins from "builtin-modules";
+import { builtinModules } from "node:module";
 import { spawnSync } from "node:child_process";
 
 const watch = process.argv.includes("--watch");
@@ -16,7 +16,7 @@ const deployOnRebuild = {
 const ctx = await esbuild.context({
   entryPoints: ["src/main.ts"],
   bundle: true,
-  external: ["obsidian", "electron", "@electron/remote", "@codemirror/*", "@lezer/*", ...builtins],
+  external: ["obsidian", "electron", "@electron/remote", "@codemirror/*", "@lezer/*", ...builtinModules, ...builtinModules.map((m) => `node:${m}`)],
   format: "cjs",
   target: "es2020",
   logLevel: "info",
