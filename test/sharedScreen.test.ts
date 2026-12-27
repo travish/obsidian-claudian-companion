@@ -4,6 +4,7 @@ import { testSummary, testSummaryText } from "../src/data/testSummary";
 import { IMAGES_KEPT, MAX_IMAGE_CHARS, imageDataUrl, safeUrl, webInfo, webSearchFromText } from "../src/data/toolResults";
 import { browserAction, isBrowserTool } from "../src/views/screen/browser";
 import { callKey, rendererFor, renderToolBody } from "../src/views/screen";
+import { answersOf, questionsOf } from "../src/views/screen/question";
 
 const ts = (s: number) => new Date(Date.UTC(2026, 11, 18, 10, 0, s)).toISOString();
 const use = (id: string, name: string, input: Record<string, unknown>, s = 0) => ({
@@ -326,5 +327,92 @@ describe("review follow-ups, round 2", () => {
 			expect(m.tools.get("t1")!.image, data).toBeUndefined();
 			expect(m.imageToolIds).toEqual([]);
 		}
+	});
+});
+
+describe("questions on the shared screen (#116)", () => {
+	const ask = {
+		questions: [
+			{
+				question: "Which colour should the button be?",
+				header: "Colour",
+				options: [
+					{ label: "Teal", description: "Matches the logo" },
+					{ label: "Grey", description: "Quieter" },
+				],
+				multiSelect: false,
+			},
+		],
+	};
+	const draw = (call: Record<string, unknown>, answerIn?: string) => {
+		const el = new FakeEl();
+		renderToolBody(el as unknown as HTMLElement, { id: "q", agentId: "main", name: "AskUserQuestion", input: ask, start: 0, ...call }, { ...ctx(), answerIn });
+		return el.all();
+	};
+	const texts = (els: FakeEl[]) => els.map((e) => e.text);
+
+	it("shows a waiting question as text, with its options and where to answer", () => {
+		const els = draw({}, "Claudian");
+		expect(texts(els)).toEqual(expect.arrayContaining(["Colour", "Which colour should the button be?", "Teal", "Matches the logo", "Grey", "Quieter", "Waiting for your answer in Claudian."]));
+		expect(els.some((e) => e.text.includes('"questions"'))).toBe(false);
+		expect(els.some((e) => e.cls.includes("is-chosen"))).toBe(false);
+	});
+
+	it("marks the option chosen once answered", () => {
+		const els = draw({ end: 5, result: 'User has answered your questions: "Which colour should the button be?"="Grey". You can now continue with the user\'s answers in mind.' });
+		const chosen = els.filter((e) => e.cls.includes("is-chosen"));
+		expect(chosen).toHaveLength(1);
+		expect(chosen[0].all().map((e) => e.text)).toContain("✓ Grey");
+		expect(texts(els).some((t) => t.startsWith("Waiting"))).toBe(false);
+		// The answer is shown by the option, not repeated as text.
+		expect(els.some((e) => e.cls === "cc-result")).toBe(false);
+	});
+
+	it("shows an answer of your own that isn't an option", () => {
+		const els = draw({ end: 5, result: '"Which colour should the button be?"="Whatever the theme uses, "accent" maybe". Continue.' });
+		expect(texts(els)).toContain('Answer: Whatever the theme uses, "accent" maybe');
+		expect(els.some((e) => e.cls.includes("is-chosen"))).toBe(false);
+	});
+
+	it("marks several options when several can be chosen", () => {
+		const input = { questions: [{ question: "Which days?", options: [{ label: "Mon" }, { label: "Tue" }, { label: "Wed" }], multiSelect: true }] };
+		const el = new FakeEl();
+		renderToolBody(el as unknown as HTMLElement, { id: "q", agentId: "main", name: "AskUserQuestion", input, start: 0, end: 1, result: '"Which days?"="Mon, Wed".' }, ctx());
+		const all = el.all();
+		expect(all.filter((e) => e.cls.includes("is-chosen")).length).toBe(2);
+		expect(texts(all)).toContain("Any number can be chosen.");
+	});
+
+	it("reads each answer when there are several questions", () => {
+		const qs = questionsOf({ questions: [{ question: "First?", options: [] }, { question: "Second?", options: [] }] })!;
+		expect(answersOf('User has answered your questions: "First?"="One", "Second?"="Two". You can now continue.', qs)).toEqual(new Map([[0, "One"], [1, "Two"]]));
+		expect(answersOf("The user declined to answer.", qs).size).toBe(0);
+	});
+
+	it("shows a reply it can't pair with the questions as it is: Codex's typed answer, or a decline", () => {
+		const codex = { questions: [{ question: "Proceed with the migration?", options: ["Yes", "No"] }] };
+		const el = new FakeEl();
+		renderToolBody(el as unknown as HTMLElement, { id: "q", agentId: "main", name: "AskUserQuestion", input: codex, start: 0, end: 1, result: "yes, go ahead" }, ctx());
+		const all = el.all();
+		expect(texts(all)).toEqual(expect.arrayContaining(["Proceed with the migration?", "Yes", "No", "yes, go ahead"]));
+		const declined = draw({ end: 5, isError: true, result: 'The user doesn\'t want to proceed. "Which colour should the button be?"="Teal"' });
+		expect(declined.some((e) => e.cls.includes("is-chosen"))).toBe(false);
+		expect(declined.some((e) => e.cls === "cc-result" && e.text.startsWith("The user doesn't want to proceed"))).toBe(true);
+	});
+
+	it("falls back to the raw input when it isn't a list of questions", () => {
+		for (const input of [{ questions: "Which colour?" }, { questions: [{ options: [] }] }, {}]) {
+			const el = new FakeEl();
+			renderToolBody(el as unknown as HTMLElement, { id: "q", agentId: "main", name: "AskUserQuestion", input, start: 0 }, ctx());
+			expect(el.all().some((e) => e.tag === "pre" && e.cls === "cc-code")).toBe(Object.keys(input).length > 0);
+			expect(el.all().some((e) => e.text.startsWith("Waiting"))).toBe(false);
+		}
+	});
+
+	it("shows a plan sent for approval as text", () => {
+		const els = render({ name: "ExitPlanMode", input: { plan: "# Plan\n\n1. Do the thing" }, end: undefined });
+		expect(texts(els)).toContain("# Plan\n\n1. Do the thing");
+		expect(texts(els)).toContain("Wants you to approve this plan. It is also in the Plan section.");
+		expect(els.some((e) => e.text === "running…")).toBe(false);
 	});
 });

@@ -9,6 +9,8 @@ export interface ScreenContext {
 	link(path: string): HTMLElement;
 	/** A resource URL for an image file inside the vault, or undefined. */
 	vaultImage(path: string): string | undefined;
+	/** Where you answer the session's questions ("Claudian", "the terminal"), when known and live. */
+	answerIn?: string;
 	/** Set when the call started a background command; its output is filled in by the view. */
 	background?: { running: boolean };
 }
