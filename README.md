@@ -142,7 +142,7 @@ Set **Avatar folder** to a vault folder of images (PNG, JPG, GIF, WebP, SVG, AVI
 
 - `lead.png` is the lead agent's. An image named after the lead name you set works too.
 - An image named after a sub-agent's name or type is that agent's, e.g. `Explore.png`. Case, spaces and punctuation don't matter, so `General purpose.png` matches `general-purpose`.
-- Every other agent gets one of the remaining images and keeps it for as long as the session lasts.
+- Any other agent gets one of the folder's images other than `lead.png`, and keeps it for as long as the session lasts. It can be one named after another agent: the plugin doesn't know which names and types a session will use, and a pick that changed whenever a new agent joined would make avatars jump.
 - An image that can't be shown falls back to the built-in avatar. Adding, renaming or removing images updates the call straight away.
 
 ## Demo mode

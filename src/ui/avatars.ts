@@ -35,7 +35,9 @@ export function avatarKey(name: string): string {
 
 /**
  * The avatar folder's images, sorted, so a deterministic pick doesn't depend on the folder's order.
- * Files named after nobody are the pool the other agents are given one from.
+ * Every image but lead.png is the pool an agent with no image of its own is given one from. An
+ * image named after an agent stays in it: which names and types a session uses isn't known up
+ * front, and leaving them out as agents appear would change the picks of agents already shown.
  */
 export class AvatarSet {
 	private byName = new Map<string, AvatarImage>();
@@ -57,7 +59,7 @@ export class AvatarSet {
 
 	/**
 	 * The image for an agent: the file named after it ("lead" for the lead, else its name or type),
-	 * else one from the pool picked by its key, so it keeps the same one. Undefined: draw the built-in avatar.
+	 * else one from the pool picked by its key, so it keeps the same one (possibly one named after another agent). Undefined: draw the built-in avatar.
 	 */
 	pick(who: AvatarFor): AvatarImage | undefined {
 		const names = who.isMain ? [LEAD, ...who.names] : who.names;

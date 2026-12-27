@@ -257,7 +257,7 @@ export const en = {
 	"settings.leadName": "Lead agent name",
 	"settings.leadName.desc": "What the main agent is called on the call.",
 	"settings.avatarFolder": "Avatar folder",
-	"settings.avatarFolder.desc": "A vault folder of images to use as avatars on the live call. An image named after an agent's name or type is that agent's (e.g. Explore.png), lead.png is the lead's, and other agents each keep one of the rest. Empty: the built-in avatars.",
+	"settings.avatarFolder.desc": "A vault folder of images to use as avatars on the live call. An image named after an agent's name or type is that agent's (e.g. Explore.png), lead.png is the lead's, and any other agent keeps one of the images other than lead.png (which may be one named after another agent). Empty: the built-in avatars.",
 	"settings.avatarFolder.placeholder": "Avatars",
 	"settings.notify": "Notify when a session needs you",
 	"settings.notify.desc": "Shows a notice when an agent asks a question, wants a plan approved, is probably waiting for permission, or ends its turn with a question. Click it to open the live call.",

@@ -240,7 +240,7 @@ export const es: Messages = {
 	"settings.leadName": "Nombre del agente líder",
 	"settings.leadName.desc": "Cómo se llama al agente principal en la llamada.",
 	"settings.avatarFolder": "Carpeta de avatares",
-	"settings.avatarFolder.desc": "Una carpeta de la bóveda con imágenes para usar como avatares en la llamada en vivo. Una imagen con el nombre o el tipo de un agente es la de ese agente (por ejemplo Explore.png), lead.png es la del líder y los demás agentes reciben cada uno una de las restantes. Vacía: los avatares incorporados.",
+	"settings.avatarFolder.desc": "Una carpeta de la bóveda con imágenes para usar como avatares en la llamada en vivo. Una imagen con el nombre o el tipo de un agente es la de ese agente (por ejemplo Explore.png), lead.png es la del líder y cualquier otro agente conserva una de las imágenes que no son lead.png (puede ser una con el nombre de otro agente). Vacía: los avatares incorporados.",
 	"settings.avatarFolder.placeholder": "Avatares",
 	"settings.notify": "Avisar cuando una sesión te necesite",
 	"settings.notify.desc": "Muestra un aviso cuando un agente hace una pregunta, quiere que apruebes un plan, probablemente espera permiso o termina su turno con una pregunta. Haz clic en él para abrir la llamada en vivo.",
