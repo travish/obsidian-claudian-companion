@@ -7,6 +7,7 @@ import { SessionView, STATE_LABEL } from "../data/types";
 import { sessionTitle } from "../ui/format";
 import { collectRecap, fillTemplate, guard, mergeRecap, recapMarkdown, recapProperties, vaultLinker } from "./buildRecap";
 import { findRecapNote, rememberRecap } from "./findRecap";
+import { appInternals } from "../ui/internals";
 
 /** Obsidian's moment. It is typed as a namespace import, which TypeScript 7 doesn't let you call. */
 const moment = obsidianMoment as unknown as typeof momentFn;
@@ -151,9 +152,9 @@ function templateFile(app: App, setting: string): TFile | undefined {
 
 /** The date and time formats set for core Templates, or its defaults. */
 function coreTemplateFormats(app: App): { date: string; time: string } {
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	const options = (app as any).internalPlugins?.getPluginById?.("templates")?.instance?.options;
-	return { date: options?.dateFormat || "YYYY-MM-DD", time: options?.timeFormat || "HH:mm" };
+	const options = appInternals(app).internalPlugins?.getPluginById?.("templates")?.instance?.options;
+	const format = (v: unknown, fallback: string) => (typeof v === "string" && v ? v : fallback);
+	return { date: format(options?.dateFormat, "YYYY-MM-DD"), time: format(options?.timeFormat, "HH:mm") };
 }
 
 /** Pick a session to recap: the one the call view shows first, then the board's order. */

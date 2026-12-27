@@ -3,6 +3,7 @@ import type ClaudianCompanionPlugin from "../main";
 import { NeedsYouTracker, inQuietHours } from "../data/needsYou";
 import { SessionView } from "../data/types";
 import { sessionTitle } from "./format";
+import { currentWindow } from "./internals";
 import { PROVIDER_LABEL } from "../views/shared";
 
 const NOTICE_MS = 12_000;
@@ -47,9 +48,9 @@ export class Notifier {
 			button = f.createEl("button", { cls: "cc-notice-open mod-cta", text: "Open live call" });
 		});
 		const notice = new Notice(frag, NOTICE_MS);
-		notice.noticeEl.addClass("cc-notice");
+		notice.messageEl.addClass("cc-notice");
 		// Clicking anywhere on the notice still works for mouse users.
-		notice.noticeEl.addEventListener("click", open);
+		notice.messageEl.addEventListener("click", open);
 		button?.addEventListener("click", (ev) => {
 			// The notice's own handler would call open() a second time.
 			ev.stopPropagation();
@@ -58,7 +59,7 @@ export class Notifier {
 		});
 
 		// Desktop notification only when Obsidian isn't focused: in front of you, the notice is enough.
-		if (this.plugin.settings.notifyDesktop && (forceDesktop || !document.hasFocus()) && typeof Notification !== "undefined") {
+		if (this.plugin.settings.notifyDesktop && (forceDesktop || !activeDocument.hasFocus()) && typeof Notification !== "undefined") {
 			try {
 				const n = new Notification(`${agentName(v)} needs you: ${title}`, { body: reason, tag: `claudian-companion-${v.model.id}` });
 				n.onclick = open;
@@ -67,19 +68,6 @@ export class Notifier {
 			}
 		}
 	}
-}
-
-/** Electron's current BrowserWindow: Obsidian's bundled `@electron/remote`, falling back to the legacy `electron.remote`. */
-function currentWindow() {
-	for (const load of [() => require("@electron/remote"), () => require("electron")?.remote]) {
-		try {
-			const win = load()?.getCurrentWindow?.();
-			if (win) return win;
-		} catch {
-			/* not available in this Obsidian version */
-		}
-	}
-	return undefined;
 }
 
 /** Bring the Obsidian window to the front, restoring it if minimized (window.focus() alone doesn't on Windows). */

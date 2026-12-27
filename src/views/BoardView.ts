@@ -5,6 +5,7 @@ import { relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/for
 import { BOARD_VIEW, CLAUDIAN_VIEW, providerBadge, renderIndicators, sourceBadge, stateBadge } from "./shared";
 import { sessionSource } from "../data/source";
 import { boardTitle } from "../ui/StatusBar";
+import { appInternals } from "../ui/internals";
 
 export class BoardView extends ItemView {
 	private collapsed = new Set<SessionState>(["done"]);
@@ -137,8 +138,7 @@ export class BoardView extends ItemView {
 	}
 
 	private claudianInstalled(): boolean {
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any
-		return !!(this.app as any).plugins?.enabledPlugins?.has?.("realclaudian");
+		return !!appInternals(this.app).plugins?.enabledPlugins?.has("realclaudian");
 	}
 
 	private async revealClaudian() {
@@ -148,9 +148,8 @@ export class BoardView extends ItemView {
 			return;
 		}
 		// No Claudian leaf yet: run its toggle command, which opens one.
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any
-		const cmds = (this.app as any).commands;
+		const cmds = appInternals(this.app).commands;
 		const id = "realclaudian:open-view"; // "Toggle chat view": opens it when no leaf exists
-		if (cmds?.commands?.[id]) cmds.executeCommandById(id);
+		if (cmds?.commands?.[id]) cmds.executeCommandById?.(id);
 	}
 }

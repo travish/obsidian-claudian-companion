@@ -127,7 +127,7 @@ export class CompanionSettingTab extends PluginSettingTab {
 			.setName("Look back (hours)")
 			.setDesc("Only sessions active within this window are loaded.")
 			.addSlider((sl) =>
-				sl.setLimits(1, 168, 1).setValue(s.lookbackHours).setDynamicTooltip().onChange(async (v) => {
+				sl.setLimits(1, 168, 1).setValue(s.lookbackHours).onChange(async (v) => {
 					s.lookbackHours = v;
 					await save();
 				}),
@@ -144,7 +144,7 @@ export class CompanionSettingTab extends PluginSettingTab {
 			.setName("Idle after (minutes)")
 			.setDesc("A session with no activity for this long is shown as idle.")
 			.addSlider((sl) =>
-				sl.setLimits(1, 30, 1).setValue(s.idleMinutes).setDynamicTooltip().onChange(async (v) => {
+				sl.setLimits(1, 30, 1).setValue(s.idleMinutes).onChange(async (v) => {
 					s.idleMinutes = v;
 					await save();
 				}),
@@ -152,7 +152,7 @@ export class CompanionSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("Refresh interval (ms)")
 			.addSlider((sl) =>
-				sl.setLimits(500, 10000, 500).setValue(s.pollMs).setDynamicTooltip().onChange(async (v) => {
+				sl.setLimits(500, 10000, 500).setValue(s.pollMs).onChange(async (v) => {
 					s.pollMs = v;
 					await save();
 				}),

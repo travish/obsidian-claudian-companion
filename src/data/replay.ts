@@ -4,6 +4,7 @@ import { agentIdFromFile, isMissing, listFiles, readJson } from "./paths";
 import { MAX_EVENTS, applyRecord, isAgentTool, linkSubagent, newSession, registerSubagent, SubagentMeta, userPromptText } from "./transcript";
 import { classifyWithReason, ClassifyOptions, currentTool, indicators } from "./state";
 import { CodexThread, MAIN_AGENT, Provider, SessionModel, SessionView, TextLimits } from "./types";
+import { Rec, rec as asRec, scalar } from "./json";
 import { CodexDataError, CodexTooLarge, CodexTranslator, codexMeta, readZstText } from "./codex";
 
 /**
@@ -31,7 +32,6 @@ const LOOP_REPEATS = 3;
 /** Tools that legitimately repeat with the same input, as in the board's loop indicator. */
 const LOOP_IGNORED = new Set(["TodoWrite", "TaskUpdate"]);
 
-type Rec = Record<string, any>;
 
 export interface ReplaySource {
 	main: unknown[];
@@ -167,7 +167,7 @@ export async function loadCodexSource(threads: CodexThread[], maxBytes = REPLAY_
 		const sub = th.agentId !== MAIN_AGENT;
 		const tr = new CodexTranslator(th.cwd, sub ? th.born : undefined, sub ? th.agentId : undefined);
 		const records: unknown[] = [];
-		for (const r of parseJsonl(text)) records.push(...tr.translate(r as Rec));
+		for (const r of parseJsonl(text)) records.push(...tr.translate(r));
 		if (th.agentId === MAIN_AGENT) src.main = records;
 		else src.subs.push({ agentId: th.agentId, meta: codexMeta(th), records });
 	}
@@ -183,11 +183,12 @@ function recTime(rec: Rec): number {
 function streamEntries(records: unknown[], agentId: string): ReplayEntry[] {
 	const out: ReplayEntry[] = [];
 	let last = 0;
-	for (const r of records) {
-		if (!r || typeof r !== "object") continue;
-		const own = recTime(r as Rec);
+	for (const record of records) {
+		const r = asRec(record);
+		if (!r) continue;
+		const own = recTime(r);
 		if (own) last = own;
-		out.push({ rec: r as Rec, agentId, t: own || last, at: 0 });
+		out.push({ rec: r, agentId, t: own || last, at: 0 });
 	}
 	const first = out.find((e) => e.t)?.t ?? 0;
 	for (const e of out) {
@@ -251,7 +252,7 @@ export function buildTimeline(src: ReplaySource, gapCap = GAP_CAP_MS): Timeline 
 		// Older-style sub-agent records in the main file are skipped by applyRecord too.
 		if (isMain && rec.isSidechain) continue;
 		const wasRepeating = repeating > 0;
-		const content = rec.message?.content;
+		const content = asRec(rec.message)?.content;
 		if (rec.type === "user" && !rec.isMeta) {
 			const prompt = userPromptText(rec);
 			if (prompt) {
@@ -274,7 +275,7 @@ export function buildTimeline(src: ReplaySource, gapCap = GAP_CAP_MS): Timeline 
 				if (b?.type !== "tool_use" || typeof b.id !== "string" || seenTools.has(b.id)) continue;
 				seenTools.add(b.id);
 				events++;
-				const name = String(b.name ?? "tool");
+				const name = scalar(b.name) || "tool";
 				const input = (b.input ?? {}) as Rec;
 				toolNames.set(b.id, name);
 				if (isAgentTool(name)) {
