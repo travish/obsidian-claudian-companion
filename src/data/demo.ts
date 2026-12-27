@@ -131,7 +131,7 @@ export function demoScript(): Step[] {
 		"tool_use",
 	);
 	// The question waits for an answer for a while: the session needs you.
-	result(64, "toolu_demo_ask", 'User has answered your questions: "Should dates in another year show the year too?"="Yes, for other years".');
+	result(64, "toolu_demo_ask", 'User has answered your questions: "Should dates in another year show the year too?"="No, never".');
 	assistant(
 		67,
 		[
@@ -148,7 +148,22 @@ export function demoScript(): Step[] {
 	result(77, "toolu_demo_test2", [" Test Files  6 passed (6)", "      Tests  24 passed (24)"].join("\n"));
 	assistant(79, [use("toolu_demo_todo4", "TodoWrite", todos(3))], "tool_use");
 	result(80, "toolu_demo_todo4", "Todos have been modified successfully.");
-	assistant(83, [say("Sowing dates now show as \"Mar 14\", and the test expects that. All 24 tests pass.")], "end_turn");
+	assistant(
+		83,
+		[
+			say(
+				[
+					"Sowing dates now show as \"Mar 14\" across the catalog. What changed:",
+					"",
+					"- **`src/catalog/format.ts`**: `sowingDate` formats the date as a short month and day, in UTC so a date never shifts by a day.",
+					"- **`src/catalog/format.test.ts`**: the test expects \"Mar 14\" instead of the ISO date.",
+					"",
+					"As you asked, dates in another year show without the year too. All 24 tests pass.",
+				].join("\n"),
+			),
+		],
+		"end_turn",
+	);
 	return steps;
 }
 
