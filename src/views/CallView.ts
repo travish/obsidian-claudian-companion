@@ -9,7 +9,7 @@ import { pendingTools } from "../data/state";
 import { isAgentTool, justEndedTaskCall } from "../data/transcript";
 import { duration, hue, relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
 import { CALL_VIEW, providerBadge, renderContextGauge, renderIndicators, sourceBadge, stateBadge } from "./shared";
-import { sessionSource } from "../data/source";
+import { SessionSource, sessionSource } from "../data/source";
 import { contextUsage, overridesFrom } from "../data/models";
 import { AgentInspector } from "./AgentInspector";
 import { ScreenContext, callKey, renderTestSummary, renderToolBody } from "./screen";
@@ -554,6 +554,8 @@ export class CallView extends ItemView {
 			// A replay shows the image as it was read; the vault's copy may have changed since.
 			vaultImage: (p) => (this.replay ? undefined : this.vaultImage(p)),
 			background: task ? { running: taskRunning } : undefined,
+			// Not in a replay: the question was answered long ago.
+			answerIn: this.replay ? undefined : answerPlace(sessionSource(v.model.provider, v.model.entrypoint)),
 		};
 		renderToolBody(screen.createDiv({ cls: "cc-screen-body" + (call.isError ? " is-error" : "") }), call, ctx);
 		const outEl = screen.querySelector<HTMLElement>(".cc-task-output");
@@ -1063,4 +1065,9 @@ function clockTime(t: number): string {
 	const d = new Date(t);
 	const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 	return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+}
+
+/** Where you answer a session's question, for the shared screen. */
+function answerPlace(source: SessionSource | undefined): string | undefined {
+	return source === "claudian" ? "Claudian" : source === "terminal" ? "the terminal" : undefined;
 }
