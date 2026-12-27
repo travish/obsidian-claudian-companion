@@ -39,7 +39,7 @@ describe("other file-access errors fail the scan", () => {
 		const read = vi.spyOn(fsp, "readFile");
 		read.mockRejectedValueOnce(enoent());
 		await expect(readJson("/x.json")).resolves.toBeUndefined();
-		read.mockResolvedValueOnce('{"sessionId":' as never);
+		read.mockResolvedValueOnce('{"sessionId":');
 		await expect(readJson("/x.json")).resolves.toBeUndefined();
 		read.mockRejectedValueOnce(eacces());
 		await expect(readJson("/x.json")).rejects.toThrow("EACCES");

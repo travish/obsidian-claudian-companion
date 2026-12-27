@@ -2,6 +2,8 @@
 
 A companion plugin for [Claudian](https://github.com/YishenTu/claudian) that lets you watch your Claude Code agents work, live, inside Obsidian.
 
+![The live call and the sessions board following a session in demo mode: a sub-agent, an edit, a failing test run, a question for you, and the fix.](docs/images/demo.gif)
+
 Claudian runs Claude Code through the Agent SDK, so every chat is written as a normal Claude Code transcript under `~/.claude/projects/<vault-folder>/`. Claudian Companion reads those transcripts (read-only, nothing leaves your machine, no Claude calls) and shows:
 
 - **Sessions board**: every recent session grouped by state: *Needs you*, *Working*, *Your turn*, *Idle*, *Done*. Each card shows the title, the current tool, output tokens (⚡), sub-agents (👥), and indicators: ⏳ tool running over a minute, 💤 quiet mid-turn, ✗ failed tool calls, ♻ repeating the same call.
@@ -24,6 +26,51 @@ CLI sessions started in the vault folder show up too, and so do Codex sessions. 
 
 **Claudian or terminal.** When the board has sessions from both, each card says where it runs: *Claudian* or *Terminal*. The call view always says so when it's known. Claude sessions are told apart by their transcript's `entrypoint`: Claudian runs Claude Code through the Agent SDK (`sdk-ts`), the terminal writes `cli`. Other apps built on the Agent SDK look like Claudian. Codex sessions are told apart by the client that started the thread: `claudian`, or Codex's own command line. Sessions from elsewhere, such as an editor extension or Codex's desktop app, get no badge; the card shows what started them instead.
 
+## Screenshots
+
+These come from [demo mode](#demo-mode), so the session is made up. GitHub shows the light or dark versions to match your theme.
+
+**The live call**: the lead and its sub-agent as tiles, the shared screen showing a failed test run, and what was said below.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/call-dark.png">
+  <img alt="The live call: tiles for the lead and a finished sub-agent, a shared screen with a failed vitest run, and the feed of what was said." src="docs/images/call-light.png">
+</picture>
+
+**The sessions board**, when a session needs you:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/board-dark.png">
+  <img alt="The sessions board with one session under Needs you: it has a question for you, and one tool call failed." src="docs/images/board-light.png" width="450">
+</picture>
+
+**A question for you**: the live call shows the agent's question and its options, and where to answer. Once you answer, the option you chose is marked.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/question-dark.png">
+  <img alt="The live call while the session needs you: the shared screen shows the question with its two options and says the agent is waiting for your answer in Claudian." src="docs/images/question-light.png">
+</picture>
+
+**An expanded feed line**: click a line in the feed to see the whole message, rendered as Markdown.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/feed-dark.png">
+  <img alt="The live call after the session ended its turn: the last feed line expanded into a Markdown summary with a list of changed files." src="docs/images/feed-light.png">
+</picture>
+
+## Requirements, file access and privacy
+
+- **Obsidian 1.8.7 or later, desktop only.** Older Obsidian versions get 0.3.1, the last release that supports them.
+- **Why desktop only:** the sessions are files that Claude Code and Codex write outside the vault, which the plugin reads with Node's file system. Obsidian on mobile has no access to them.
+- **What it reads, outside the vault (read-only):**
+  - the Claude folders (`$CLAUDE_CONFIG_DIR` or `~/.claude`, plus any you list or that **Also read ~/.claude-\* folders** finds): transcripts in `projects/`, live session status in `sessions/`, and plans in `plans/`;
+  - the output files of background commands, where a transcript names them;
+  - the Codex folder (`$CODEX_HOME` or `~/.codex`), when Codex sessions are on: threads in `sessions/` and their names in `session_index.jsonl`.
+- **What it writes:** only notes in the vault (saved plans and recaps), through Obsidian's API. Nothing outside the vault.
+- **Network:** none. The plugin makes no web requests and calls no AI service.
+- **Privacy:** everything stays on your computer. There is no telemetry or account. What the plugin reads from transcripts is kept in memory only, except the plans and recaps you choose to save as notes. Its settings file in the vault holds only settings.
+- **Window:** clicking a "needs you" notification brings Obsidian's window to the front, through Electron.
+
 ## Commands
 
 - *Claudian Companion: Open sessions board*
@@ -32,20 +79,91 @@ CLI sessions started in the vault folder show up too, and so do Codex sessions. 
 - *Claudian Companion: Save session recap as note*
 - *Claudian Companion: Refresh sessions now*
 - *Claudian Companion: Send a test notification*
+- *Claudian Companion: Turn demo mode on or off*
 
 ## Settings
 
-Claude folder (default `$CLAUDE_CONFIG_DIR` or `~/.claude`), show every project, show Codex sessions (on when Codex's folder exists), Codex folder (default `$CODEX_HOME` or `~/.codex`), look-back window, follow newest session, idle threshold, refresh interval, status bar, lead agent name.
+Settings are grouped as in Obsidian's settings tab. In Obsidian 1.13 and later, settings search finds them too.
 
-**Notifications:** on/off, desktop notifications (on), quiet hours (off; 22:00–07:00 by default), and a button to send a test notification.
+**General**
 
-**Context gauge:** per-model window overrides, one per line, e.g. `claude-opus-4-5 = 1m` (also `400k` or `400000`). Lines starting with `#` are ignored, and unreadable lines are flagged.
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Demo mode | Off | Shows a made-up session instead of yours. See [Demo mode](#demo-mode). |
+| Claude folders | Empty | Where Claude Code keeps its data, one folder per line, e.g. one per Claude account (`~/.claude`, `~/.claude-work`). Empty means `$CLAUDE_CONFIG_DIR`, or `~/.claude`. A session found in more than one folder is shown once, read from the copy written to last, and its plans come from that folder. |
+| Also read ~/.claude-* folders | Off | Also read every folder in your home folder named like `.claude-work` that holds a Claude config (a `projects` folder). New ones are picked up within a minute. |
+| Show sessions from every project | Off | Off: only sessions whose working folder is this vault (Claudian chats, and terminal sessions started in the vault folder). |
+| Show Codex sessions | On if Codex's folder exists | Also shows Codex sessions whose working folder is this vault. |
+| Codex folder | Empty | Where Codex keeps its data. Empty means `$CODEX_HOME`, or `~/.codex`. |
+| Look back (hours) | 24 | Only sessions active within this many hours are loaded (1 to 168). |
+| Live call follows the newest session | On | The live call switches to the newest session unless you picked one. |
+| Idle after (minutes) | 3 | A session with no activity for this long is shown as idle (1 to 30). After an hour it is done. |
+| Refresh interval (ms) | 2000 | How often session files are checked for changes (500 to 10,000). |
+| Status bar counts | On | Shows session counts in the status bar. |
+| Lead agent name | Lead | What the main agent is called on the call. |
+| Sub-agent names | Task description | What sub-agents are called on the live call: their task description, their agent type, or a nickname. The description stays in the tooltip and the inspector. |
+| Nicknames | (empty) | Your own nicknames, one per line or separated by commas. Empty: a built-in list of bird names. |
+| Avatar folder | (empty) | A vault folder of images to use as avatars on the live call. See [Avatars](#avatars). |
 
-**Plans:** the folder *Save as note* writes to (`Claude plans`; empty means the vault's top folder).
+**Notifications**
 
-**Recaps:** the folder new recaps go to (`Claude recaps`), and an optional template note.
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Notify when a session needs you | On | Shows a notice when an agent asks a question, wants a plan approved, is probably waiting for permission, or ends its turn with a question. |
+| Desktop notifications | On | Also notifies through your operating system when Obsidian isn't the focused window. |
+| Quiet hours | Off | No notifications between the start and end times. The board and status bar still update. |
+| Quiet hours start | 22:00 | When quiet hours begin, as 24-hour local time (HH:MM). |
+| Quiet hours end | 07:00 | When quiet hours end, as HH:MM. |
+| Test notification | | A button that sends a sample alert. |
 
-**Text limits:** feed preview length (300) and lines (3), stored message length (2000) and stored tool output length (6000); 0 means no limit.
+**Context gauge**
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Context window overrides | Empty | One model per line as `model = tokens`, e.g. `claude-opus-4-5 = 1m` (also `400k` or `400000`). Lines starting with `#` are ignored. Text with a line that can't be read isn't saved, and the line is named. Without an override, current Claude models have a 1M window and older or unknown ones 200K. |
+
+**Plans and recaps**
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Plan folder | `Claude plans` | Where *Save as note* puts a session's plan. Empty means the vault's top folder. |
+| Recap folder | `Claude recaps` | Where a new recap goes. Empty means the vault's top folder. Saving again updates the recap note wherever it is. |
+| Recap template | Empty | A note to start new recaps from. See [Recaps](#recaps). |
+
+**Text limits** (0 means no limit)
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Feed preview length | 300 | Characters shown for a collapsed line in the live call's feed. Click a line to see all of it. |
+| Feed preview lines | 3 | Lines shown for a collapsed line in the feed. |
+| Stored message length | 2000 | Characters kept per message when transcripts are read. Changing it reads the sessions again. |
+| Stored tool output length | 6000 | Characters kept per tool result, for the shared screen. Changing it reads the sessions again. |
+
+## Sub-agent names
+
+Sub-agents are named after their task description, which is long and different every time. **Sub-agent names** can show their agent type (`Explore`) or a nickname instead:
+
+- Each sub-agent keeps the same nickname for the whole session, and two agents in a session never share one. When the list runs out, names repeat with a number ("Robin 2").
+- Codex gives its sub-agents nicknames of its own. Those are used first.
+- The full description is still in the name's tooltip and under the name in the inspector.
+- An image in the avatar folder can be named after a nickname too (`Ada.png`).
+
+## Avatars
+
+Set **Avatar folder** to a vault folder of images (PNG, JPG, GIF, WebP, SVG, AVIF or BMP; subfolders count too) to use them on the live call instead of the built-in faces:
+
+- `lead.png` is the lead agent's. An image named after the lead name you set works too.
+- An image named after a sub-agent's name or type is that agent's, e.g. `Explore.png`. Case, spaces and punctuation don't matter, so `General purpose.png` matches `general-purpose`.
+- Any other agent gets one of the folder's images other than `lead.png`, and keeps it for as long as the session lasts. It can be one named after another agent: the plugin doesn't know which names and types a session will use, and a pick that changed whenever a new agent joined would make avatars jump.
+- An image that can't be shown falls back to the built-in avatar. Adding, renaming or removing images updates the call straight away.
+
+## Demo mode
+
+Demo mode shows a made-up session instead of yours. Use it to see what the plugin does before you've run an agent, to try the views, or to take screenshots that show none of your work. Turn it on with the *Demo mode* setting, the *Turn demo mode on or off* command, or the *Try the demo* button on an empty board; a banner on the board turns it off again.
+
+The session plays in a loop of two minutes. Claude is asked to change how a project shows dates: it keeps a to-do list, sends a sub-agent to find the code, reads and edits files, and runs the tests, which fail once. It then asks you a question, so for about 20 seconds the session needs you. After the answer it fixes the test, the tests pass, and it ends its turn.
+
+It is played through the same code that reads real transcripts, so the board, the live call, replay and recaps all work on it. While it's on, no session folder is read and no alerts are sent. *Send a test notification* still works, using the demo session. A recap of it is saved to your recap folder like any other.
 
 ## How state is worked out
 
@@ -135,11 +253,16 @@ The plugin uses the recorded path, so it doesn't depend on where Claude Code kee
 
 The plugin only ever opens these files for reading. It reads only what was added since the last read, and the file's end on first sight. If a file is gone or can't be read, the screen says so and nothing else is affected. If a session's Claude Code process has gone and a command's output hasn't changed for 10 minutes, the command is no longer shown as running.
 
+## Languages
+
+The board, the live call, settings, notices and commands follow Obsidian's language (**Settings → General → Language**, then restart Obsidian). Available: English and Spanish. Notes the plugin writes, such as recaps and saved plans, stay in English. To add a language, see [Translations](.github/CONTRIBUTING.md#translations).
+
 ## Development
 
 ```sh
 npm install
 npm test          # vitest unit tests
+npm run lint      # Obsidian's lint rules, as the community plugin review runs them
 npm run build     # typecheck + bundle main.js
 npm run deploy    # build and copy into <vault>/.obsidian/plugins/claudian-companion
 npm run dev       # watch, redeploying on every rebuild
@@ -148,6 +271,8 @@ npm run dev       # watch, redeploying on every rebuild
 `deploy` assumes the repo lives at `<vault>/.dev/obsidian-claudian-companion`; set `OBSIDIAN_PLUGIN_DIR` to deploy elsewhere.
 
 **Node types follow Obsidian.** `@types/node` matches the Node major version that Obsidian's Electron runs (24 today), so the types only allow what the plugin can use. Dependabot leaves its major version alone; change it by hand when Obsidian moves to a newer Node.
+
+**TypeScript stays on 6.** Obsidian's lint rules (`eslint-plugin-obsidianmd`) run through `typescript-eslint`, which doesn't support TypeScript 7 yet: TypeScript 7 has no JavaScript API so far. Move to 7 once `typescript-eslint` supports it.
 
 ## Releasing
 

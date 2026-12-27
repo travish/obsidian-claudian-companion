@@ -1,10 +1,12 @@
 import { ItemView, WorkspaceLeaf, setIcon } from "obsidian";
 import type ClaudianCompanionPlugin from "../main";
-import { STATE_LABEL, STATE_ORDER, SessionState, SessionView } from "../data/types";
+import { stateLabel, STATE_ORDER, SessionState, SessionView } from "../data/types";
 import { relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
 import { BOARD_VIEW, CLAUDIAN_VIEW, providerBadge, renderIndicators, sourceBadge, stateBadge } from "./shared";
 import { sessionSource } from "../data/source";
 import { boardTitle } from "../ui/StatusBar";
+import { appInternals } from "../ui/internals";
+import { t } from "../i18n";
 
 export class BoardView extends ItemView {
 	private collapsed = new Set<SessionState>(["done"]);
@@ -51,21 +53,37 @@ export class BoardView extends ItemView {
 		if (this.shownTitle !== undefined && this.shownTitle !== title) (this.leaf as unknown as { updateHeader?: () => void }).updateHeader?.();
 		this.shownTitle = title;
 		const actions = header.createDiv({ cls: "cc-actions" });
-		const callBtn = actions.createEl("button", { text: "Live call" });
+		const callBtn = actions.createEl("button", { text: t("board.liveCall") });
 		callBtn.onclick = () => void this.plugin.openCall();
 		if (this.app.workspace.getLeavesOfType(CLAUDIAN_VIEW).length > 0 || this.claudianInstalled()) {
-			const b = actions.createEl("button", { text: "Open Claudian" });
+			const b = actions.createEl("button", { text: t("board.openClaudian") });
 			b.onclick = () => void this.revealClaudian();
 		}
 
-		if (store.lastError) root.createDiv({ cls: "cc-error", text: `Could not read sessions; showing the last successful read. ${store.lastError}` });
+		if (store.demoMode) {
+			const demo = root.createDiv({ cls: "cc-demo-banner" });
+			demo.createSpan({ text: t("board.demo") });
+			const stop = demo.createEl("button", { text: t("board.stopDemo") });
+			stop.onclick = () => void this.plugin.setDemo(false);
+		}
+		if (store.lastError) root.createDiv({ cls: "cc-error", text: t("board.error", { error: store.lastError }) });
 		if (views.length === 0) {
-			root.createDiv({
+			// Demo mode was just turned on or off: the sessions to show aren't read yet.
+			if (store.loading) {
+				root.createDiv({ cls: "cc-empty", text: t("board.reading") });
+				return;
+			}
+			const empty = root.createDiv({
 				cls: "cc-empty",
-				text: `No ${this.plugin.store.codexEnabled ? "agent" : "Claude"} sessions in the last ${this.plugin.settings.lookbackHours}h for ${
-					this.plugin.settings.allProjects ? "any project" : "this vault"
-				}. Start a chat in Claudian or run claude in the vault folder.`,
+				text: t(
+					this.plugin.store.codexEnabled
+						? this.plugin.settings.allProjects ? "board.emptyAgentAll" : "board.emptyAgentVault"
+						: this.plugin.settings.allProjects ? "board.emptyClaudeAll" : "board.emptyClaudeVault",
+					{ hours: this.plugin.settings.lookbackHours },
+				),
 			});
+			const tryDemo = empty.createDiv({ cls: "cc-empty-actions" }).createEl("button", { text: t("board.tryDemo") });
+			tryDemo.onclick = () => void this.plugin.setDemo(true);
 			return;
 		}
 
@@ -80,7 +98,7 @@ export class BoardView extends ItemView {
 			const head = sec.createDiv({ cls: "cc-group-head" });
 			const isCollapsed = this.collapsed.has(state);
 			head.createSpan({ cls: "cc-caret", text: isCollapsed ? "▸" : "▾" });
-			stateBadge(head, state, STATE_LABEL[state]);
+			stateBadge(head, state, stateLabel(state));
 			head.createSpan({ cls: "cc-count", text: String(group.length) });
 			head.onclick = () => {
 				if (isCollapsed) this.collapsed.delete(state);
@@ -101,13 +119,13 @@ export class BoardView extends ItemView {
 		if (this.mixedSources) sourceBadge(top, source);
 		top.createSpan({ cls: "cc-card-title", text: sessionTitle(v) });
 		top.createSpan({ cls: "cc-card-time", text: relTime(v.model.lastActivity, now) });
-		const replay = top.createEl("button", { cls: "clickable-icon cc-card-replay", attr: { "aria-label": "Replay this session" } });
+		const replay = top.createEl("button", { cls: "clickable-icon cc-card-replay", attr: { "aria-label": t("board.replay") } });
 		setIcon(replay, "history");
 		replay.onclick = (ev) => {
 			ev.stopPropagation(); // not also the card's "open in the call view"
 			void this.plugin.replaySession(v.model.id);
 		};
-		const recap = top.createEl("button", { cls: "clickable-icon cc-card-recap", attr: { "aria-label": "Save recap as note" } });
+		const recap = top.createEl("button", { cls: "clickable-icon cc-card-recap", attr: { "aria-label": t("board.saveRecap") } });
 		setIcon(recap, "file-text");
 		recap.onclick = (ev) => {
 			ev.stopPropagation();
@@ -117,8 +135,8 @@ export class BoardView extends ItemView {
 		const meta = card.createDiv({ cls: "cc-card-meta" });
 		const subs = [...v.model.agents.values()].filter((a) => !a.isMain);
 		const activeSubs = subs.filter((a) => !a.finished).length;
-		meta.createSpan({ text: `⚡ ${tokens(sumTokens(v))}`, attr: { "aria-label": "Output tokens" } });
-		if (subs.length) meta.createSpan({ text: `👥 ${activeSubs}/${subs.length}`, attr: { "aria-label": "Active / total sub-agents" } });
+		meta.createSpan({ text: `⚡ ${tokens(sumTokens(v))}`, attr: { "aria-label": t("board.outputTokens") } });
+		if (subs.length) meta.createSpan({ text: `👥 ${activeSubs}/${subs.length}`, attr: { "aria-label": t("board.subAgents") } });
 		// What started a session that isn't Claudian or a terminal (an editor extension, an app).
 		if (v.model.entrypoint && !source) meta.createSpan({ cls: "cc-muted", text: v.model.entrypoint });
 		if (this.plugin.settings.allProjects && v.model.cwd) meta.createSpan({ cls: "cc-muted", text: v.model.cwd });
@@ -137,8 +155,7 @@ export class BoardView extends ItemView {
 	}
 
 	private claudianInstalled(): boolean {
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any
-		return !!(this.app as any).plugins?.enabledPlugins?.has?.("realclaudian");
+		return !!appInternals(this.app).plugins?.enabledPlugins?.has("realclaudian");
 	}
 
 	private async revealClaudian() {
@@ -148,9 +165,8 @@ export class BoardView extends ItemView {
 			return;
 		}
 		// No Claudian leaf yet: run its toggle command, which opens one.
-		// eslint-disable-next-line @typescript-eslint/no-explicit-any
-		const cmds = (this.app as any).commands;
+		const cmds = appInternals(this.app).commands;
 		const id = "realclaudian:open-view"; // "Toggle chat view": opens it when no leaf exists
-		if (cmds?.commands?.[id]) cmds.executeCommandById(id);
+		if (cmds?.commands?.[id]) cmds.executeCommandById?.(id);
 	}
 }

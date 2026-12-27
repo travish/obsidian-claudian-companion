@@ -4,6 +4,7 @@ import { terminal } from "./terminal";
 import { edit, multiEdit, read, search, todoWrite, write } from "./files";
 import { webFetch, webSearch } from "./web";
 import { browser, isBrowserTool } from "./browser";
+import { exitPlanMode, renderQuestions } from "./question";
 
 export type { ScreenContext } from "./common";
 export { renderTestSummary } from "./terminal";
@@ -20,6 +21,10 @@ const RENDERERS: Record<string, ToolRenderer> = {
 	Glob: search,
 	WebFetch: webFetch,
 	WebSearch: webSearch,
+	AskUserQuestion: (el, call, ctx) => {
+		if (!renderQuestions(el, call, ctx.answerIn)) fallback(el, call, ctx);
+	},
+	ExitPlanMode: exitPlanMode,
 };
 
 /** Unknown tools: their input as JSON, any image, then the result. */

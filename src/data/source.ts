@@ -1,9 +1,13 @@
 import { Provider } from "./types";
+import { t } from "../i18n";
 
 /** Where a session runs: in Claudian, or in a terminal. */
 export type SessionSource = "claudian" | "terminal";
 
-export const SOURCE_LABEL: Record<SessionSource, string> = { claudian: "Claudian", terminal: "Terminal" };
+/** Where a session runs, in the current language. */
+export function sourceLabel(source: SessionSource): string {
+	return source === "claudian" ? t("source.claudian") : t("source.terminal");
+}
 
 /**
  * Where a session runs, from what its transcript says started it (`entrypoint`), or undefined when

@@ -4,6 +4,19 @@
 .cc-muted { color: var(--text-muted); }
 .cc-empty { color: var(--text-muted); padding: var(--size-4-4) 0; }
 .cc-error { color: var(--text-error); margin-bottom: var(--size-4-2); }
+.cc-empty-actions { margin-top: var(--size-4-3); }
+.cc-demo-banner {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--size-4-2);
+	padding: var(--size-4-2) var(--size-4-3);
+	margin-bottom: var(--size-4-2);
+	border-radius: var(--radius-m);
+	background: var(--background-secondary);
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
 
 /* state colours */
 .cc-state-needs-you { --cc-state: var(--color-red); }
@@ -92,6 +105,11 @@
 .cc-tile.is-speaking { border-color: hsl(var(--cc-hue) 70% 55%); box-shadow: 0 0 0 2px hsla(var(--cc-hue), 70%, 55%, .25); }
 .cc-avatar { flex: none; width: 40px; height: 40px; }
 .cc-av-head { fill: hsl(var(--cc-hue) 55% 50%); }
+.cc-avatar-img { display: block; width: 40px; height: 40px; border-radius: 9px; object-fit: cover; box-shadow: 0 0 0 2px hsl(var(--cc-hue) 55% 50%); transition: box-shadow .2s, opacity .2s, filter .2s; }
+.cc-avatar.is-lead .cc-avatar-img { box-shadow: 0 0 0 2px var(--color-yellow); }
+.cc-tile.is-speaking .cc-avatar-img { animation: cc-av-pulse .7s infinite alternate; }
+.cc-tile.is-idle .cc-avatar-img { opacity: .6; filter: grayscale(.6); }
+@keyframes cc-av-pulse { to { box-shadow: 0 0 0 4px hsl(var(--cc-hue) 55% 50% / .55); } }
 .cc-av-crown { fill: var(--color-yellow); }
 .cc-av-antenna { stroke: hsl(var(--cc-hue) 55% 50%); stroke-width: 2; stroke-linecap: round; }
 .cc-av-eye { fill: #fff; }
@@ -129,6 +147,29 @@
 .cc-result { margin-top: var(--size-4-2) !important; color: var(--text-muted); }
 .cc-screen-body.is-error .cc-result { color: var(--text-error); }
 .cc-todos { list-style: none; padding-left: 0; margin: 0; }
+.cc-question { margin-bottom: var(--size-4-3); }
+.cc-question-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--size-4-2); font-weight: var(--font-semibold); }
+.cc-question-header {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	padding: 0 var(--size-4-1);
+}
+.cc-question-multi { font-size: var(--font-ui-smaller); }
+.cc-question-options { list-style: none; padding-left: 0; margin: var(--size-4-2) 0 0; }
+.cc-question-option {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-2);
+	padding: var(--size-4-1) var(--size-4-2);
+	border-left: 2px solid var(--background-modifier-border);
+	margin-bottom: var(--size-4-1);
+}
+.cc-question-option.is-chosen { border-left-color: var(--color-green); }
+.cc-question-option.is-chosen .cc-question-label { color: var(--color-green); font-weight: var(--font-semibold); }
+.cc-question-answer { margin-top: var(--size-4-2); color: var(--color-green); }
+.cc-question-waiting { color: var(--color-red); font-weight: var(--font-semibold); }
 .cc-todo-completed { color: var(--text-faint); text-decoration: line-through; }
 .cc-todo-in_progress { color: var(--color-green); font-weight: var(--font-semibold); }
 
@@ -149,7 +190,7 @@
 @keyframes cc-blink { 50% { opacity: 0; } }
 
 @media (prefers-reduced-motion: reduce) {
-  .cc-tile.is-speaking .cc-av-mouth, .cc-statusbar.cc-needs-you .cc-statusbar-dot, .cc-cursor { animation: none; }
+  .cc-tile.is-speaking .cc-av-mouth, .cc-tile.is-speaking .cc-avatar-img, .cc-statusbar.cc-needs-you .cc-statusbar-dot, .cc-cursor { animation: none; }
 }
 
 /* needs-you alerts */
@@ -168,6 +209,7 @@
   display: flex; flex-direction: column; gap: var(--size-4-2); max-height: 50vh; overflow: auto; flex: none;
 }
 .cc-inspector-head { display: flex; align-items: center; gap: var(--size-4-2); }
+.cc-inspector-desc { margin-top: var(--size-2-2); font-size: var(--font-ui-smaller); overflow-wrap: anywhere; }
 .cc-inspector-title { font-weight: var(--font-semibold); font-size: var(--font-ui-medium); }
 .cc-inspector-close { margin-left: auto; }
 .cc-inspector-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: var(--size-4-2); }

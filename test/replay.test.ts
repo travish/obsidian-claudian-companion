@@ -37,7 +37,7 @@ const src = (main: unknown[], subs: ReplaySource["subs"] = []): ReplaySource => 
 /** A session built the way the live reader builds it, for comparison. */
 function liveModel(main: unknown[]) {
 	const m = newSession("s1", "f", "d");
-	for (const r of main) applyRecord(m, r as Record<string, unknown>);
+	for (const r of main) applyRecord(m, r);
 	return m;
 }
 

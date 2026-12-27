@@ -1,5 +1,6 @@
 import { promises as fsp } from "fs";
 import { isMissing } from "./paths";
+import { Rec, asText, finite, parseJson, rec as asRec, scalar } from "./json";
 import { keepImage, webInfo } from "./toolResults";
 import { testSummary } from "./testSummary";
 import { planFromAttachment, planFromFileResult, planFromResult, planFromToolUse } from "./plan";
@@ -128,14 +129,14 @@ export async function scanHead(path: string, maxBytes = HEAD_SCAN_BYTES): Promis
 	}
 	const take = (line: string) => {
 		if (!line.trim()) return;
-		let rec: Rec;
+		let rec: Rec | undefined;
 		try {
-			rec = JSON.parse(line);
+			rec = asRec(parseJson(line));
 		} catch {
 			return;
 		}
 		// JSON.parse accepts `null`, numbers etc.; skip anything that isn't a record, as applyRecord does.
-		if (!rec || typeof rec !== "object" || rec.isSidechain) return;
+		if (!rec || rec.isSidechain) return;
 		const t = titleOf(rec);
 		// Keep the best-ranked title seen; for equal rank, the later one (as applyRecord would).
 		if (t && (!info.title || TITLE_RANK[t.source] >= TITLE_RANK[info.title.source])) info.title = t;
@@ -219,10 +220,8 @@ export function newAgent(id: string, name: string, isMain: boolean): Agent {
 	};
 }
 
-type Rec = Record<string, any>;
-
 function ts(rec: Rec): number {
-	const t = rec.timestamp ? Date.parse(rec.timestamp) : NaN;
+	const t = typeof rec.timestamp === "string" ? Date.parse(rec.timestamp) : NaN;
 	return Number.isFinite(t) ? t : 0;
 }
 
@@ -240,7 +239,7 @@ function isInjected(text: string): boolean {
 export function userPromptText(rec: Rec): string | undefined {
 	// A compaction summary is written by Claude Code, not typed.
 	if (rec?.type !== "user" || rec.isMeta || rec.isCompactSummary) return undefined;
-	const content = rec.message?.content;
+	const content = asRec(rec.message)?.content;
 	let text = "";
 	if (typeof content === "string") text = content;
 	else if (Array.isArray(content)) {
@@ -253,9 +252,12 @@ export function userPromptText(rec: Rec): string | undefined {
 
 /** A session title carried by a title record, with its source. */
 export function titleOf(rec: Rec): { title: string; source: TitleSource } | undefined {
-	if (rec?.type === "custom-title" && rec.customTitle) return { title: String(rec.customTitle), source: "custom" };
-	if (rec?.type === "ai-title" && rec.aiTitle) return { title: String(rec.aiTitle), source: "ai" };
-	if (rec?.type === "summary" && rec.summary) return { title: String(rec.summary), source: "summary" };
+	const custom = rec?.type === "custom-title" && asText(rec.customTitle);
+	if (custom) return { title: custom, source: "custom" };
+	const ai = rec?.type === "ai-title" && asText(rec.aiTitle);
+	if (ai) return { title: ai, source: "ai" };
+	const summary = rec?.type === "summary" && asText(rec.summary);
+	if (summary) return { title: summary, source: "summary" };
 	return undefined;
 }
 
@@ -270,7 +272,10 @@ export function resultText(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (Array.isArray(content)) {
 		return content
-			.map((c: Rec) => (c?.type === "text" ? c.text : c?.type === "image" ? "[image]" : ""))
+			.map((block: unknown) => {
+				const c = asRec(block);
+				return c?.type === "text" ? scalar(c.text) : c?.type === "image" ? "[image]" : "";
+			})
 			.filter(Boolean)
 			.join("\n");
 	}
@@ -355,8 +360,9 @@ function touch(model: SessionModel, agent: Agent, t: number) {
 }
 
 /** Apply one transcript record to the session model. */
-export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAIN_AGENT): void {
-	if (!rec || typeof rec !== "object") return;
+export function applyRecord(model: SessionModel, record: unknown, agentId: string = MAIN_AGENT): void {
+	const rec = asRec(record);
+	if (!rec) return;
 	const agent = model.agents.get(agentId) ?? model.agents.get(MAIN_AGENT)!;
 	const isMain = agentId === MAIN_AGENT;
 
@@ -389,11 +395,12 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 		case "attachment": {
 			// A task that ends while the agent is busy is queued: "enqueue" is written when it ends,
 			// then an attachment when the agent takes it. (When idle, it arrives as a user record.)
-			const queued = rec.type === "queue-operation" ? (rec.operation === "enqueue" ? rec.content : undefined) : rec.attachment?.type === "queued_command" ? rec.attachment.prompt : undefined;
+			const attachment = asRec(rec.attachment);
+			const queued = rec.type === "queue-operation" ? (rec.operation === "enqueue" ? rec.content : undefined) : attachment?.type === "queued_command" ? attachment.prompt : undefined;
 			const notice = taskNotification(queued);
 			if (notice) endTask(model, notice.id, ts(rec), notice.status, notice.summary);
 			// Sidechain records in the main file belong to older-style sub-agents.
-			if (isMain && rec.type === "attachment" && !rec.isSidechain) planFromAttachment(model, rec.attachment, ts(rec));
+			if (isMain && rec.type === "attachment" && !rec.isSidechain) planFromAttachment(model, attachment, ts(rec));
 			return;
 		}
 		case "user":
@@ -406,10 +413,12 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 	// Sidechain records in the main file belong to older-style sub-agents; skip them here.
 	if (isMain && rec.isSidechain) return;
 	const t = ts(rec);
-	const msg = rec.message ?? {};
+	const msg = asRec(rec.message) ?? {};
 	if (isMain) {
-		if (rec.cwd) model.cwd = rec.cwd;
-		if (rec.entrypoint) model.entrypoint = rec.entrypoint;
+		const cwd = asText(rec.cwd);
+		const entrypoint = asText(rec.entrypoint);
+		if (cwd) model.cwd = cwd;
+		if (entrypoint) model.entrypoint = entrypoint;
 	}
 
 	if (rec.type === "user") {
@@ -420,11 +429,11 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 		if (notice) endTask(model, notice.id, t, notice.status, notice.summary);
 		// `toolUseResult` describes the record's tool result; only trust it when there is exactly one.
 		const results = Array.isArray(content) ? (content as Rec[]).filter((b) => b?.type === "tool_result").length : 0;
-		const extra: Rec | undefined = results === 1 && rec.toolUseResult && typeof rec.toolUseResult === "object" ? rec.toolUseResult : undefined;
+		const extra: Rec | undefined = results === 1 ? asRec(rec.toolUseResult) : undefined;
 		if (Array.isArray(content)) {
 			for (const block of content as Rec[]) {
 				if (block?.type === "tool_result") {
-					const call = model.tools.get(block.tool_use_id);
+					const call = model.tools.get(scalar(block.tool_use_id));
 					if (call) {
 						const firstResult = call.end === undefined;
 						call.end = t || call.start;
@@ -466,24 +475,27 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 	}
 
 	// assistant
-	if (msg.model && msg.model !== "<synthetic>") {
-		agent.model = msg.model;
-		if (isMain) model.model = msg.model;
+	const modelName = asText(msg.model);
+	if (modelName && modelName !== "<synthetic>") {
+		agent.model = modelName;
+		if (isMain) model.model = modelName;
 	}
-	const usage = msg.usage;
-	if (usage && msg.id && !model.countedMessages.has(agentId + msg.id)) {
-		model.countedMessages.add(agentId + msg.id);
-		agent.outputTokens += usage.output_tokens ?? 0;
+	const usage = asRec(msg.usage);
+	const msgId = scalar(msg.id);
+	if (usage && msgId && !model.countedMessages.has(agentId + msgId)) {
+		model.countedMessages.add(agentId + msgId);
+		agent.outputTokens += finite(usage.output_tokens) ?? 0;
 	}
-	if (usage && typeof usage.context_window === "number" && usage.context_window > 0) agent.contextWindow = usage.context_window;
+	const window = finite(usage?.context_window);
+	if (window && window > 0) agent.contextWindow = window;
 	if (usage) {
 		agent.contextTokens =
-			(usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
+			(finite(usage.input_tokens) ?? 0) + (finite(usage.cache_read_input_tokens) ?? 0) + (finite(usage.cache_creation_input_tokens) ?? 0);
 	}
 	touch(model, agent, t);
 	if (isMain) {
 		model.lastRole = "assistant";
-		model.lastStopReason = msg.stop_reason ?? null;
+		model.lastStopReason = asText(msg.stop_reason) ?? null;
 	}
 	if (!Array.isArray(msg.content)) return;
 	for (const block of msg.content as Rec[]) {
@@ -494,12 +506,12 @@ export function applyRecord(model: SessionModel, rec: Rec, agentId: string = MAI
 				model.saidSincePrompt = true;
 			} else agent.lastSay = clip(text, REPORT_CHARS);
 			pushEvent(model, { kind: "say", agentId, ts: t, text: clip(text, model.limits.messageChars) });
-		} else if (block?.type === "tool_use" && block.id) {
+		} else if (block?.type === "tool_use" && scalar(block.id)) {
 			const call: ToolCall = {
-				id: block.id,
+				id: scalar(block.id),
 				agentId,
-				name: String(block.name ?? "tool"),
-				input: (block.input ?? {}) as Record<string, unknown>,
+				name: scalar(block.name) || "tool",
+				input: asRec(block.input) ?? {},
 				start: t,
 			};
 			// A replayed record (e.g. a transcript re-read after truncation) must not replace the
@@ -569,6 +581,8 @@ export function isAgentTool(name: string): boolean {
 export interface SubagentMeta {
 	agentType?: string;
 	description?: string;
+	/** A nickname the agent came with (Codex). */
+	nickname?: string;
 	toolUseId?: string;
 	model?: string;
 	finished?: boolean;
@@ -585,6 +599,7 @@ export function registerSubagent(model: SessionModel, agentId: string, meta: Sub
 	if (meta) {
 		agent.type = meta.agentType ?? agent.type;
 		if (meta.description) agent.name = meta.description;
+		if (meta.nickname) agent.nickname = meta.nickname;
 		agent.spawnToolUseId = meta.toolUseId ?? agent.spawnToolUseId;
 		if (meta.model) agent.model = agent.model ?? meta.model;
 		if (meta.finished) agent.finished = true;

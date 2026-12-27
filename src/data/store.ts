@@ -1,8 +1,10 @@
+import { t as translate } from "../i18n";
 import { Events } from "obsidian";
 import { promises as fsp } from "fs";
-import { join } from "path";
+import { dirname, join } from "path";
 import { HEAD_SCAN_BYTES, JsonlTail, applyRecord, linkSubagent, mergeHead, newSession, registerSubagent, scanHead, setTitle, SubagentMeta } from "./transcript";
-import { agentIdFromFile, encodeProjectDir, isMissing, listDirs, listFiles, readJson, resolveClaudeDir, sessionIdFromFile } from "./paths";
+import { FileInfo, agentIdFromFile, encodeProjectDir, isMissing, listDirs, listFiles, readJson, claudeDirsFromSetting, findExtraClaudeDirs, sessionIdFromFile, uniqueDirs } from "./paths";
+import { DemoSession } from "./demo";
 import { classifyWithReason, currentTool, indicators, ClassifyOptions } from "./state";
 import { CodexThread, LiveStatus, MAIN_AGENT, SessionModel, SessionView, STATE_ORDER, TextLimits } from "./types";
 import {
@@ -22,8 +24,14 @@ import {
 	resolveCodexHome,
 } from "./codex";
 
+/** How often `~/.claude-*` folders are looked for again. */
+const EXTRA_DIRS_MS = 60_000;
+
 export interface StoreOptions {
+	/** Claude config folders, one per line (#18); empty: $CLAUDE_CONFIG_DIR or ~/.claude. */
 	claudeDir: string;
+	/** Also read `~/.claude-*` folders that hold a Claude config. */
+	claudeDirsAuto?: boolean;
 	/** Absolute path of the vault, used to pick its project folder. */
 	vaultPath: string;
 	allProjects: boolean;
@@ -38,6 +46,8 @@ export interface StoreOptions {
 	codex?: boolean;
 	/** Codex's folder setting ("" for `$CODEX_HOME` or `~/.codex`). */
 	codexHome?: string;
+	/** Show the demo session (#14) instead of real ones: no folder is read. */
+	demo?: boolean;
 }
 
 interface ClaudeReader {
@@ -92,6 +102,11 @@ export class SessionStore extends Events {
 	 */
 	private codexBadThreads = new Map<string, string>();
 	private codexIndex = new RolloutIndex();
+	private demo?: DemoSession;
+	/** Bumped when demo mode is turned on or off, so a poll begun before then doesn't end `loading`. */
+	private generation = 0;
+	/** Demo mode was turned on or off, and no poll has finished since: nothing is shown yet. */
+	loading = false;
 	lastError: string | undefined;
 
 	constructor(private opts: StoreOptions) {
@@ -101,15 +116,29 @@ export class SessionStore extends Events {
 	setOptions(opts: StoreOptions) {
 		const rescope =
 			opts.claudeDir !== this.opts.claudeDir ||
+			!!opts.claudeDirsAuto !== !!this.opts.claudeDirsAuto ||
 			opts.allProjects !== this.opts.allProjects ||
 			opts.vaultPath !== this.opts.vaultPath ||
 			opts.limits.messageChars !== this.opts.limits.messageChars ||
 			opts.limits.resultChars !== this.opts.limits.resultChars ||
 			!!opts.codex !== !!this.opts.codex ||
-			(opts.codexHome ?? "") !== (this.opts.codexHome ?? "");
+			(opts.codexHome ?? "") !== (this.opts.codexHome ?? "") ||
+			!!opts.demo !== !!this.opts.demo;
+		const demoChanged = !!opts.demo !== !!this.opts.demo;
 		this.opts = opts;
 		// Re-read transcripts from scratch so new limits apply to old text too.
-		if (rescope) this.tracked.clear();
+		if (rescope) {
+			this.tracked.clear();
+			this.live = new Map();
+			this.demo = undefined;
+		}
+		// Other sessions than those shown: show none until they are read (the first read can take a while).
+		if (demoChanged) {
+			this.generation++;
+			this.loading = true;
+			this.views = [];
+			this.trigger("changed", true);
+		}
 		this.stop();
 		this.start();
 	}
@@ -124,13 +153,35 @@ export class SessionStore extends Events {
 		this.timer = undefined;
 	}
 
+	/** Whether the demo session is shown instead of real ones. */
+	get demoMode(): boolean {
+		return !!this.opts.demo;
+	}
+
 	/** Whether Codex sessions are read too. */
 	get codexEnabled(): boolean {
 		return !!this.opts.codex;
 	}
 
-	get claudeDir() {
-		return resolveClaudeDir(this.opts.claudeDir);
+	/** The first Claude config folder, for anything not tied to one session. */
+	get claudeDir(): string {
+		return claudeDirsFromSetting(this.opts.claudeDir)[0];
+	}
+
+	/** The Claude config folder a session was read from (its plans are there too). */
+	claudeDirOf(model: SessionModel): string {
+		return model.provider === "codex" || !model.projectDir ? this.claudeDir : dirname(dirname(model.projectDir));
+	}
+
+	/** `~/.claude-*` folders found, looked for again at most once a minute. */
+	private extraDirs = { at: 0, dirs: [] as string[] };
+
+	/** Every Claude config folder to read: the setting's, then any `~/.claude-*` found when that's on. */
+	async claudeDirs(now = Date.now()): Promise<string[]> {
+		const named = claudeDirsFromSetting(this.opts.claudeDir);
+		if (!this.opts.claudeDirsAuto) return named;
+		if (now - this.extraDirs.at > EXTRA_DIRS_MS) this.extraDirs = { at: now, dirs: await findExtraClaudeDirs() };
+		return uniqueDirs([...named, ...this.extraDirs.dirs]);
 	}
 
 	get classifyOptions(): ClassifyOptions {
@@ -155,53 +206,86 @@ export class SessionStore extends Events {
 	async poll(): Promise<void> {
 		if (this.polling) return;
 		this.polling = true;
+		const generation = this.generation;
+		// Begun before demo mode was turned on or off: what it read is for the other mode.
+		let stale = false;
 		try {
 			const changed = await this.scan();
-			this.lastError = undefined;
-			this.recompute();
-			this.trigger("changed", changed);
+			stale = generation !== this.generation;
+			if (!stale) {
+				this.lastError = undefined;
+				this.loading = false;
+				this.recompute();
+				this.trigger("changed", changed);
+			}
 		} catch (e) {
-			// Log once per distinct error, not every poll, if a folder stays unreadable.
-			if (String(e) !== this.lastError) console.error("[claudian-companion] poll failed", e);
-			this.lastError = String(e);
-			// Records read before the failure are already applied to the session models (they are
-			// real transcript data), so re-derive state, reasons and current tools from them. Otherwise
-			// the published views would pair new tool results with the previous poll's state.
-			this.recompute();
-			// Listeners must still not treat this as a confirmed snapshot; see NeedsYouTracker.pollFailed().
-			this.trigger("poll-failed", e);
+			stale = generation !== this.generation;
+			if (!stale) {
+				// Log once per distinct error, not every poll, if a folder stays unreadable.
+				if (String(e) !== this.lastError) console.error("[claudian-companion] poll failed", e);
+				this.lastError = String(e);
+				this.loading = false;
+				// Records read before the failure are already applied to the session models (they are
+				// real transcript data), so re-derive state, reasons and current tools from them. Otherwise
+				// the published views would pair new tool results with the previous poll's state.
+				this.recompute();
+				// Listeners must still not treat this as a confirmed snapshot; see NeedsYouTracker.pollFailed().
+				this.trigger("poll-failed", e);
+			}
 		} finally {
 			this.polling = false;
 		}
+		// The poll setOptions started was skipped while this one ran: read for the new mode now.
+		if (stale) void this.poll();
 	}
 
-	private async projectDirs(): Promise<string[]> {
-		const projects = join(this.claudeDir, "projects");
-		if (this.opts.allProjects) return listDirs(projects);
-		return [join(projects, encodeProjectDir(this.opts.vaultPath))];
+	private async projectDirs(claudeDirs: string[]): Promise<string[]> {
+		const out: string[] = [];
+		for (const root of claudeDirs) {
+			const projects = join(root, "projects");
+			if (this.opts.allProjects) out.push(...(await listDirs(projects)));
+			else out.push(join(projects, encodeProjectDir(this.opts.vaultPath)));
+		}
+		return out;
 	}
 
 	private async scan(): Promise<boolean> {
+		if (this.opts.demo) return this.scanDemo();
 		const cutoff = Date.now() - this.opts.lookbackHours * 3600_000;
 		let changed = false;
 		const seen = new Set<string>();
 
-		await this.readLive();
+		const claudeDirs = await this.claudeDirs();
+		await this.readLive(claudeDirs);
 
-		for (const dir of await this.projectDirs()) {
-			const files = await listFiles(dir, (n) => n.endsWith(".jsonl"));
-			for (const f of files) {
+		// A session id found in more than one folder (a copied or linked config) is read once: from
+		// the copy written to last.
+		const found = new Map<string, { f: FileInfo; dir: string }>();
+		for (const dir of await this.projectDirs(claudeDirs)) {
+			for (const f of await listFiles(dir, (n) => n.endsWith(".jsonl"))) {
 				if (f.mtimeMs < cutoff) continue;
 				const id = sessionIdFromFile(f.path);
+				const had = found.get(id);
+				if (!had || f.mtimeMs > had.f.mtimeMs) found.set(id, { f, dir });
+			}
+		}
+		{
+			for (const [id, { f, dir }] of found) {
 				seen.add(id);
 				let t = this.tracked.get(id);
+				// The newest copy moved to another folder: read that one from the start.
+				if (t?.claude && t.model.file !== f.path) {
+					this.tracked.delete(id);
+					t = undefined;
+					changed = true;
+				}
 				if (!t?.claude) {
 					t = {
 						model: newSession(id, f.path, dir, this.opts.limits),
 						headScanned: false,
 						claude: { main: new JsonlTail(f.path), subs: new Map(), subMetaChecked: new Map() },
 					};
-					t.model.agents.get(MAIN_AGENT)!.name = this.opts.leadName || "Lead";
+					t.model.agents.get(MAIN_AGENT)!.name = this.opts.leadName || translate("call.lead");
 					this.tracked.set(id, t);
 				}
 				if (await this.readSession(t, t.claude!)) changed = true;
@@ -217,10 +301,23 @@ export class SessionStore extends Events {
 		return changed;
 	}
 
+	/** Demo mode: the demo session alone, as far as it has played. */
+	private scanDemo(): boolean {
+		this.demo ??= new DemoSession(this.opts.limits, this.opts.leadName);
+		const changed = this.demo.tick(Date.now());
+		const model = this.demo.model;
+		const known = this.tracked.size === 1 && this.tracked.get(model.id)?.model === model;
+		if (!known) {
+			this.tracked.clear();
+			this.tracked.set(model.id, { model, headScanned: true });
+		}
+		return changed || !known;
+	}
+
 	private async readSession(t: Tracked, r: ClaudeReader): Promise<boolean> {
 		let changed = false;
 		const recs = await r.main.read();
-		for (const rec of recs) applyRecord(t.model, rec as Record<string, unknown>);
+		for (const rec of recs) applyRecord(t.model, rec);
 		if (recs.length) changed = true;
 		// Large transcripts are read from the tail only: scan the head once for the title and first prompt (#3).
 		if (r.main.startOffset > 0 && !t.headScanned) {
@@ -247,7 +344,7 @@ export class SessionStore extends Events {
 				r.subMetaChecked.set(agentId, f.mtimeMs);
 			}
 			const subRecs = await tail.read();
-			for (const rec of subRecs) applyRecord(t.model, rec as Record<string, unknown>, agentId);
+			for (const rec of subRecs) applyRecord(t.model, rec, agentId);
 			if (subRecs.length) changed = true;
 		}
 		if (changed) for (const a of t.model.agents.values()) linkSubagent(t.model, a);
@@ -370,7 +467,7 @@ export class SessionStore extends Events {
 	private newCodexSession(family: CodexFamily, home: string): Tracked {
 		const model = newSession(family.top.id, family.top.path, home, this.opts.limits);
 		model.provider = "codex";
-		model.agents.get(MAIN_AGENT)!.name = this.opts.leadName || "Lead";
+		model.agents.get(MAIN_AGENT)!.name = this.opts.leadName || translate("call.lead");
 		return { model, headScanned: false, codex: { main: new CodexThreadReader(family.top, family.head), subs: new Map(), skipped: new Set() } };
 	}
 
@@ -418,7 +515,7 @@ export class SessionStore extends Events {
 				continue;
 			}
 			const parentId = head.parentId && head.parentId !== family.top.id ? CODEX_AGENT_PREFIX + head.parentId : MAIN_AGENT;
-			const thread: CodexThread = { agentId, path: file.path, zst: file.zst, cwd: head.cwd, born: head.born, type: head.role, name: head.task || head.nickname, parentId };
+			const thread: CodexThread = { agentId, path: file.path, zst: file.zst, cwd: head.cwd, born: head.born, type: head.role, name: head.task || head.nickname, nickname: head.nickname, parentId };
 			let reader = r.subs.get(agentId);
 			if (!reader) {
 				reader = new CodexThreadReader(file, head, agentId);
@@ -473,15 +570,17 @@ export class SessionStore extends Events {
 		return this.codexNames.names;
 	}
 
-	private async readLive() {
+	private async readLive(claudeDirs: string[]) {
 		// Build a new map and swap it in only on success, so a failed read keeps the last known statuses.
 		const live = new Map<string, LiveStatus>();
-		const files = await listFiles(join(this.claudeDir, "sessions"), (n) => n.endsWith(".json"));
-		for (const f of files) {
-			const s = await readJson<LiveStatus>(f.path);
-			if (!s?.sessionId) continue;
-			if (s.pid && !pidAlive(s.pid)) continue;
-			live.set(s.sessionId, s);
+		for (const root of claudeDirs) {
+			const files = await listFiles(join(root, "sessions"), (n) => n.endsWith(".json"));
+			for (const f of files) {
+				const s = await readJson<LiveStatus>(f.path);
+				if (!s?.sessionId || live.has(s.sessionId)) continue;
+				if (s.pid && !pidAlive(s.pid)) continue;
+				live.set(s.sessionId, s);
+			}
 		}
 		this.live = live;
 	}

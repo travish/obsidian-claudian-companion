@@ -1,14 +1,15 @@
 import { SessionView } from "../data/types";
+import { t } from "../i18n";
 
 export function relTime(ts: number, now = Date.now()): string {
 	const s = Math.max(0, Math.round((now - ts) / 1000));
-	if (s < 5) return "just now";
-	if (s < 60) return `${s}s ago`;
+	if (s < 5) return t("time.justNow");
+	if (s < 60) return t("time.secondsAgo", { n: s });
 	const m = Math.round(s / 60);
-	if (m < 60) return `${m}m ago`;
+	if (m < 60) return t("time.minutesAgo", { n: m });
 	const h = Math.round(m / 60);
-	if (h < 24) return `${h}h ago`;
-	return `${Math.round(h / 24)}d ago`;
+	if (h < 24) return t("time.hoursAgo", { n: h });
+	return t("time.daysAgo", { n: Math.round(h / 24) });
 }
 
 export function duration(ms: number): string {
@@ -45,7 +46,7 @@ export function hue(id: string): number {
 
 /** One-line summary of a tool call, e.g. "Bash: npm test". */
 export function toolSummary(name: string, input: Record<string, unknown>): string {
-	const pick = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "");
+	const pick = (k: string) => (typeof input[k] === "string" ? input[k] : "");
 	const arg =
 		pick("description") && (name === "Bash" || name === "PowerShell")
 			? pick("description")

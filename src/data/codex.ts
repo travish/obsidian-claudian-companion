@@ -24,7 +24,7 @@ import { WINDOWS_PATH, isMissing } from "./paths";
 import { JsonlTail, SubagentMeta } from "./transcript";
 import { CodexThread } from "./types";
 
-type Rec = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+import { Rec, asText, errorText, finite, parseJson, rec, scalar } from "./json";
 
 /** Agent ids of Codex sub-agent threads: the prefix and the thread id. */
 export const CODEX_AGENT_PREFIX = "codex-";
@@ -59,7 +59,7 @@ export class CodexTooLarge extends CodexDataError {}
 export const ZST_MAX_BYTES = 512 * 1024 * 1024;
 
 /** An error from the filesystem (rather than from decoding what was read). */
-function isFsError(e: unknown): boolean {
+function isFsError(e: unknown): e is NodeJS.ErrnoException {
 	return typeof (e as NodeJS.ErrnoException)?.syscall === "string" || isMissing(e);
 }
 
@@ -75,9 +75,18 @@ export interface RolloutFile {
 	zst: boolean;
 }
 
+/** zlib's zstd functions: missing from the Node of older Obsidian versions (before 22.15 / 23.8). */
+const zstd: Partial<Pick<typeof zlib, "zstdDecompress" | "createZstdDecompress">> = zlib;
+
 /** Whether this Node can read compressed threads (22.15 / 23.8 and later). */
 export function zstdAvailable(): boolean {
-	return typeof (zlib as Rec).zstdDecompress === "function" && typeof (zlib as Rec).createZstdDecompress === "function";
+	return typeof zstd.zstdDecompress === "function" && typeof zstd.createZstdDecompress === "function";
+}
+
+/** A zstd decompression stream. Only called once `zstdAvailable()` said so. */
+function zstdStream(): zlib.ZstdDecompress {
+	if (!zstd.createZstdDecompress) throw new CodexDataError("this version of Obsidian can't read compressed threads");
+	return zstd.createZstdDecompress();
 }
 
 /** One file per thread: when a thread exists in both forms (being compressed, or opened again), the plain file is the live one. */
@@ -247,28 +256,28 @@ export interface CodexHead {
 
 /** Parse a thread's first line, or undefined if it isn't a `session_meta` record (yet). */
 export function parseHead(line: string): CodexHead | undefined {
-	let r: Rec;
+	let r: Rec | undefined;
 	try {
-		r = JSON.parse(line);
+		r = rec(parseJson(line));
 	} catch {
 		return undefined;
 	}
-	const p = r?.type === "session_meta" && r.payload && typeof r.payload === "object" ? r.payload : undefined;
-	if (!p) return undefined;
-	const sub = p.source && typeof p.source === "object" ? p.source.subagent : undefined;
-	const spawn = sub && typeof sub.thread_spawn === "object" ? sub.thread_spawn : undefined;
-	const head: CodexHead = { cwd: typeof p.cwd === "string" ? p.cwd : undefined, child: !!p.parent_thread_id || !!sub };
-	const started = Date.parse(p.timestamp ?? r.timestamp);
+	const p = r?.type === "session_meta" ? rec(r.payload) : undefined;
+	if (!r || !p) return undefined;
+	const sub: unknown = rec(p.source)?.subagent;
+	const spawn = rec(rec(sub)?.thread_spawn);
+	const head: CodexHead = { cwd: asText(p.cwd), child: !!p.parent_thread_id || !!sub };
+	const started = Date.parse(asText(p.timestamp ?? r.timestamp) ?? "");
 	if (Number.isFinite(started)) head.started = started;
 	const originator = str(p.originator);
 	if (originator) head.originator = originator;
 	if (spawn) {
-		const parent = String(spawn.parent_thread_id || p.parent_thread_id || "").toLowerCase();
+		const parent = (asText(spawn.parent_thread_id) || asText(p.parent_thread_id) || "").toLowerCase();
 		if (parent) head.parentId = parent;
 		if (head.started !== undefined) head.born = head.started;
 		head.nickname = str(p.agent_nickname ?? spawn.agent_nickname);
 		head.role = str(p.agent_role ?? spawn.agent_role);
-		head.task = str(String(spawn.agent_path ?? "").split("/").pop());
+		head.task = str((asText(spawn.agent_path) ?? "").split("/").pop());
 		const own = Number(p.subagent_history_start_ordinal);
 		if (Number.isInteger(own) && own > 0) head.ownFromLine = own;
 	}
@@ -310,7 +319,7 @@ export async function forkStart(path: string, zst: boolean, line: number): Promi
 	}
 	if (found === undefined) return undefined;
 	try {
-		return Date.parse(JSON.parse(found)?.timestamp);
+		return Date.parse(asText(rec(parseJson(found))?.timestamp) ?? "");
 	} catch {
 		return NaN;
 	}
@@ -320,8 +329,8 @@ export async function forkStart(path: string, zst: boolean, line: number): Promi
 function isAccepted(output: unknown): boolean {
 	if (typeof output !== "string" || !output.trimStart().startsWith("{")) return false;
 	try {
-		const j = JSON.parse(output);
-		return !!j && typeof j === "object" && j.accepted === true && Object.keys(j).length === 1;
+		const j = rec(parseJson(output));
+		return j?.accepted === true && Object.keys(j).length === 1;
 	} catch {
 		return false;
 	}
@@ -358,7 +367,7 @@ export async function readFirstLine(path: string, max = 1024 * 1024): Promise<st
 export function readZstFirstLine(path: string, max = 1024 * 1024): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const input = createReadStream(path);
-		const unzst = (zlib as Rec).createZstdDecompress() as NodeJS.ReadWriteStream & { destroy(): void };
+		const unzst = zstdStream();
 		const parts: Buffer[] = [];
 		let size = 0;
 		let done = false;
@@ -367,7 +376,7 @@ export function readZstFirstLine(path: string, max = 1024 * 1024): Promise<strin
 			done = true;
 			input.destroy();
 			unzst.destroy();
-			if (err) reject(isFsError(err) ? err : new CodexDataError(String((err as Error)?.message ?? err)));
+			if (err) reject(isFsError(err) ? err : new CodexDataError(errorText(err)));
 			else resolve(line ?? "");
 		};
 		input.on("error", (e) => finish(e));
@@ -384,7 +393,7 @@ export function readZstFirstLine(path: string, max = 1024 * 1024): Promise<strin
 	});
 }
 
-const zstdDecompress = (zlib as Rec).zstdDecompress ? promisify((zlib as Rec).zstdDecompress as (b: Buffer, o: Rec, cb: (e: Error | null, r: Buffer) => void) => void) : undefined;
+const zstdDecompress = zstd.zstdDecompress ? promisify(zstd.zstdDecompress) : undefined;
 
 /**
  * A compressed thread's text, read whole without blocking (at most `maxBytes` of it). Decoding
@@ -421,7 +430,7 @@ function cutOff(inputBytes: number, text: string): boolean {
 export function streamZstLines(path: string, onLine: (line: string) => void, maxBytes = ZST_MAX_BYTES): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const input = createReadStream(path);
-		const unzst = (zlib as Rec).createZstdDecompress() as NodeJS.ReadWriteStream & { destroy(): void };
+		const unzst = zstdStream();
 		const decoder = new StringDecoder("utf8");
 		let rest = "";
 		let size = 0;
@@ -432,7 +441,7 @@ export function streamZstLines(path: string, onLine: (line: string) => void, max
 			input.destroy();
 			unzst.destroy();
 			if (!err) resolve();
-			else reject(err instanceof CodexDataError || isFsError(err) ? err : new CodexDataError(String((err as Error)?.message ?? err)));
+			else reject(err instanceof CodexDataError || isFsError(err) ? err : new CodexDataError(errorText(err)));
 		};
 		const lines = (text: string) => {
 			for (const l of text.split("\n")) if (l.trim()) onLine(l);
@@ -536,8 +545,10 @@ export function parseThreadNames(text: string): Map<string, string> {
 	for (const line of text.split("\n")) {
 		if (!line.trim()) continue;
 		try {
-			const j = JSON.parse(line);
-			if (j?.id && typeof j.thread_name === "string" && j.thread_name.trim()) names.set(String(j.id).toLowerCase(), j.thread_name.trim());
+			const j = rec(parseJson(line));
+			const id = asText(j?.id);
+			const name = asText(j?.thread_name)?.trim();
+			if (id && name) names.set(id.toLowerCase(), name);
 		} catch {
 			/* skip */
 		}
@@ -578,7 +589,7 @@ function partsText(c: unknown): string {
  * and the list of attached files ("# Files mentioned by the user:" … "## My request:").
  */
 export function typedText(t: unknown): string {
-	let s = String(t ?? "").replace(/<\/?send_user_message_question_reply>/g, "");
+	let s = scalar(t).replace(/<\/?send_user_message_question_reply>/g, "");
 	const i = s.indexOf("# Files mentioned by the user:");
 	if (i >= 0) {
 		const rest = s.slice(i);
@@ -599,7 +610,7 @@ const SHELLS = /^(bash|sh|zsh|fish|dash|ksh|pwsh|powershell|cmd)(\.exe)?$/i;
  * argv is shown whole.
  */
 function shellCall(c: unknown): { name: "Bash" | "PowerShell"; command: string } {
-	if (!Array.isArray(c)) return { name: "Bash", command: String(c ?? "") };
+	if (!Array.isArray(c)) return { name: "Bash", command: scalar(c) };
 	const args = c.map(String);
 	const exe = (args[0] ?? "").split(/[\\/]/).pop() ?? "";
 	const name = /^(pwsh|powershell)(\.exe)?$/i.test(exe) ? "PowerShell" : "Bash";
@@ -617,7 +628,7 @@ function diffSides(d: unknown, unified: boolean): { del: string; add: string } {
 	const add: string[] = [];
 	const del: string[] = [];
 	let inHunk = !unified;
-	for (const l of String(d ?? "").split("\n")) {
+	for (const l of scalar(d).split("\n")) {
 		if (l.startsWith("@@")) {
 			inHunk = true;
 			continue;
@@ -637,7 +648,7 @@ function diffSides(d: unknown, unified: boolean): { del: string; add: string } {
 function patchFiles(text: unknown): { type: string; file: string; del: string; add: string }[] {
 	const out: { type: string; file: string; body: string[] }[] = [];
 	let cur: (typeof out)[number] | undefined;
-	for (const l of String(text ?? "").split("\n")) {
+	for (const l of scalar(text).split("\n")) {
 		const m = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(l);
 		const move = /^\*\*\* Move to: (.+)$/.exec(l);
 		if (m) out.push((cur = { type: m[1].toLowerCase(), file: m[2].trim(), body: [] }));
@@ -663,9 +674,9 @@ function resultContent(x: unknown): string | Rec[] {
 	for (const p of x as Rec[]) {
 		if (!p || typeof p !== "object") continue;
 		if (typeof p.text === "string") blocks.push({ type: "text", text: p.text });
-		else if (p.type === "image" && typeof p.data === "string") image(String(p.mimeType || p.mime_type || "image/png"), p.data);
+		else if (p.type === "image" && typeof p.data === "string") image(asText(p.mimeType) || asText(p.mime_type) || "image/png", p.data);
 		else if (p.type === "input_image" || p.type === "image_url") {
-			const url = typeof p.image_url === "string" ? p.image_url : p.image_url?.url;
+			const url = typeof p.image_url === "string" ? p.image_url : rec(p.image_url)?.url;
 			const m = /^data:([^;,]+);base64,([\s\S]*)$/.exec(typeof url === "string" ? url : "");
 			if (m) image(m[1], m[2]);
 		}
@@ -740,7 +751,7 @@ export class CodexTranslator {
 		this.priming = true;
 		this.primedTurn = this.primedUsage = this.primedModel = undefined;
 		try {
-			for (const r of records) this.translate(r as Rec);
+			for (const r of records) this.translate(r);
 		} finally {
 			this.priming = false;
 		}
@@ -769,19 +780,20 @@ export class CodexTranslator {
 		return WINDOWS_PATH.test(cwd) ? win32.join(cwd, s) : posix.join(cwd, s);
 	}
 
-	translate(r: Rec): Rec[] {
-		if (!r || typeof r !== "object") return [];
+	translate(record: unknown): Rec[] {
+		const r = rec(record);
+		if (!r) return [];
 		if (r.type !== "event_msg" && r.type !== "response_item" && r.type !== "turn_context") return [];
-		const parsed = Date.parse(r.timestamp);
+		const parsed = Date.parse(asText(r.timestamp) ?? "");
 		if (this.born && Number.isFinite(parsed) && parsed < this.born) {
 			// The parent's history, not shown; it still says which format the thread uses.
-			if (r.payload?.type === "item_completed") this.items = true;
+			if (rec(r.payload)?.type === "item_completed") this.items = true;
 			return [];
 		}
 		// A line without a time takes the last one: the lines of a file are in order.
 		const t = Math.max(Number.isFinite(parsed) ? parsed : 0, this.lastTs);
 		this.lastTs = t;
-		const p: Rec = r.payload && typeof r.payload === "object" ? r.payload : {};
+		const p: Rec = rec(r.payload) ?? {};
 		const out: Rec[] = [];
 		const iso = (ms: number) => new Date(ms || t).toISOString();
 		const base = (ms = t) => ({ timestamp: iso(ms), ...(this.cwd ? { cwd: this.cwd } : {}) });
@@ -799,7 +811,7 @@ export class CodexTranslator {
 		/** Answer a call (by its key, see `key`). */
 		const answer = (key: string, content: unknown, isError: boolean) => {
 			if (!this.open.delete(key)) return;
-			user([{ type: "tool_result", tool_use_id: key, content: Array.isArray(content) ? content : String(content ?? "").trimEnd(), is_error: isError }]);
+			user([{ type: "tool_result", tool_use_id: key, content: Array.isArray(content) ? content : scalar(content).trimEnd(), is_error: isError }]);
 		};
 		const result = (id: string, text: unknown, isError: boolean) => answer(this.key(id), text, isError);
 		/** Close calls still open: a question answered in a typed reply, or everything when a turn ends. */
@@ -813,7 +825,7 @@ export class CodexTranslator {
 			if (s) user(s);
 		};
 		const say = (text: unknown, final: boolean) => {
-			const s = String(text ?? "").trim();
+			const s = scalar(text).trim();
 			if (s) assistant([{ type: "text", text: s }], final ? "end_turn" : null);
 		};
 		const call = (id: string, name: string, input: Rec, at?: number) => {
@@ -863,20 +875,24 @@ export class CodexTranslator {
 					if (!this.items) say(p.message, p.phase === "final_answer");
 					break;
 				case "token_count": {
-					const info = p.info && typeof p.info === "object" ? p.info : undefined;
-					const u = info?.last_token_usage;
-					const total = info?.total_token_usage?.total_tokens;
+					const info = rec(p.info);
+					const u = rec(info?.last_token_usage);
+					const total = finite(rec(info?.total_token_usage)?.total_tokens);
 					// The same numbers are written again when only the rate limits moved.
-					if (!u || (total != null && total === this.lastTotal)) break;
+					if (!info || !u || (total !== undefined && total === this.lastTotal)) break;
 					this.lastTotal = total;
-					const cached = u.cached_input_tokens || 0;
-					const usage: Rec = { input_tokens: Math.max(0, (u.input_tokens || 0) - cached), cache_read_input_tokens: cached, output_tokens: u.output_tokens || 0 };
-					if (info.model_context_window > 0) usage.context_window = info.model_context_window;
+					const cached = finite(u.cached_input_tokens) || 0;
+					const usage: Rec = { input_tokens: Math.max(0, (finite(u.input_tokens) || 0) - cached), cache_read_input_tokens: cached, output_tokens: finite(u.output_tokens) || 0 };
+					const window = finite(info.model_context_window);
+					if (window && window > 0) usage.context_window = window;
 					assistant([], this.stop, t, usage);
 					break;
 				}
 				case "item_completed":
-					if (p.item && typeof p.item === "object") this.item(p.item, p, { typed, say, call, result, answer });
+					{
+						const item = rec(p.item);
+						if (item) this.item(item, p, { typed, say, call, result, answer });
+					}
 					break;
 			}
 			return this.priming ? [] : out;
@@ -884,23 +900,23 @@ export class CodexTranslator {
 
 		// response_item: what the model sent, raw.
 		const isCall = p.type === "function_call" || p.type === "custom_tool_call" || p.type === "local_shell_call";
-		const id = String(p.call_id || p.id || "");
+		const id = scalar(p.call_id) || scalar(p.id);
 		if (isCall && id) {
 			let a: Rec = {};
 			if (p.type === "custom_tool_call") a = { input: p.input };
-			else if (p.type === "local_shell_call") a = p.action && typeof p.action === "object" ? p.action : {};
+			else if (p.type === "local_shell_call") a = rec(p.action) ?? {};
 			else {
 				try {
-					const v = typeof p.arguments === "string" ? JSON.parse(p.arguments) : p.arguments;
-					if (v && typeof v === "object") a = v;
+					const v = typeof p.arguments === "string" ? parseJson(p.arguments) : p.arguments;
+					a = rec(v) ?? a;
 				} catch {
 					/* not JSON */
 				}
 			}
-			const name = String(p.name || (p.type === "local_shell_call" ? "shell" : ""));
+			const name = scalar(p.name) || (p.type === "local_shell_call" ? "shell" : "");
 			if (this.items && name === "view_image") {
 				// Its ImageView item comes with the path only; the image is in this call's output.
-				if (!this.priming) this.rawImages.set(id, String(this.abs(a.path) ?? ""));
+				if (!this.priming) this.rawImages.set(id, scalar(this.abs(a.path)));
 				return [];
 			}
 			// Questions and plans have no item of their own, so they're read raw in both generations.
@@ -913,7 +929,7 @@ export class CodexTranslator {
 				call(id, sh.name, { command: sh.command });
 			} else if (name === "apply_patch") {
 				const files = patchFiles(a.input ?? a.patch);
-				if (!files.length) call(id, "Edit", { file_path: "", old_string: "", new_string: String(a.input ?? a.patch ?? "").slice(0, 500) });
+				if (!files.length) call(id, "Edit", { file_path: "", old_string: "", new_string: scalar(a.input ?? a.patch).slice(0, 500) });
 				if (files.length > 1) this.fanOut.set(id, files.length);
 				files.forEach((f, i) => {
 					const cid = i ? `${id}:${i}` : id;
@@ -924,7 +940,7 @@ export class CodexTranslator {
 				const plan = Array.isArray(a.plan) ? a.plan : [];
 				call(id, "TodoWrite", { todos: plan.map((x: Rec) => ({ content: x?.step || "", status: x?.status || "pending" })) });
 			} else if (name === "view_image") call(id, "Read", { file_path: this.abs(a.path) });
-			else if (name) call(id, p.namespace ? `${String(p.namespace).replace(/::$/, "")}__${name}` : name, a);
+			else if (name) call(id, scalar(p.namespace) ? `${scalar(p.namespace).replace(/::$/, "")}__${name}` : name, a);
 			return this.priming ? [] : out;
 		}
 		if ((p.type === "function_call_output" || p.type === "custom_tool_call_output" || p.type === "local_shell_call_output") && id) {
@@ -947,9 +963,10 @@ export class CodexTranslator {
 			let err = false;
 			if (typeof text === "string" && text[0] === "{") {
 				try {
-					const j = JSON.parse(text);
-					if (j && typeof j === "object" && ("output" in j || "metadata" in j)) {
-						err = typeof j.metadata?.exit_code === "number" && j.metadata.exit_code !== 0;
+					const j = rec(parseJson(text));
+					if (j && ("output" in j || "metadata" in j)) {
+						const code = rec(j.metadata)?.exit_code;
+						err = typeof code === "number" && code !== 0;
 						text = j.output ?? "";
 					}
 				} catch {
@@ -967,7 +984,7 @@ export class CodexTranslator {
 			return this.priming ? [] : out;
 		}
 		if (p.type === "web_search_call" && !this.items && id) {
-			call(id, "WebSearch", { query: p.action?.query || "" });
+			call(id, "WebSearch", { query: rec(p.action)?.query || "" });
 			result(id, "", false); // no output record follows
 		}
 		return this.priming ? [] : out;
@@ -986,7 +1003,7 @@ export class CodexTranslator {
 		},
 	) {
 		this.items = true;
-		const id = String(it.id || `codex-item-${this.n}`);
+		const id = scalar(it.id) || `codex-item-${this.n}`;
 		const at = Number(p.started_at_ms) || undefined;
 		switch (it.type) {
 			case "UserMessage":
@@ -998,28 +1015,29 @@ export class CodexTranslator {
 			case "CommandExecution": {
 				const sh = shellCall(it.command);
 				f.call(id, sh.name, { command: sh.command }, at);
-				const output = it.aggregated_output != null ? String(it.aggregated_output) : [it.stdout, it.stderr].filter(Boolean).join("\n");
+				const output = it.aggregated_output != null ? scalar(it.aggregated_output) : [scalar(it.stdout), scalar(it.stderr)].filter(Boolean).join("\n");
 				f.result(id, output, it.status === "failed" || (typeof it.exit_code === "number" && it.exit_code !== 0));
 				return;
 			}
 			case "FileChange": {
-				const changes = it.changes && typeof it.changes === "object" ? Object.entries(it.changes as Rec) : [];
-				changes.forEach(([file, c], i) => {
+				const changes = Object.entries(rec(it.changes) ?? {});
+				changes.forEach(([file, change], i) => {
+					const c = rec(change);
 					const cid = i ? `${id}:${i}` : id;
 					const d = diffSides(c?.unified_diff, true);
 					const path = this.abs(file);
-					if (c?.type === "add") f.call(cid, "Write", { file_path: path, content: c.content != null ? String(c.content) : d.add }, at);
-					else f.call(cid, "Edit", { file_path: path, old_string: c?.type === "delete" && c.content != null ? String(c.content) : d.del, new_string: d.add }, at);
+					if (c?.type === "add") f.call(cid, "Write", { file_path: path, content: c.content != null ? scalar(c.content) : d.add }, at);
+					else f.call(cid, "Edit", { file_path: path, old_string: c?.type === "delete" && c.content != null ? scalar(c.content) : d.del, new_string: d.add }, at);
 					f.result(cid, "", it.status === "failed");
 				});
 				return;
 			}
 			case "McpToolCall":
-				f.call(id, `mcp__${it.server || "mcp"}__${it.tool || "tool"}`, it.arguments && typeof it.arguments === "object" ? it.arguments : {}, at);
-				f.result(id, resultContent(it.result?.content), it.status === "failed" || !!it.result?.isError);
+				f.call(id, `mcp__${asText(it.server) || "mcp"}__${asText(it.tool) || "tool"}`, rec(it.arguments) ?? {}, at);
+				f.result(id, resultContent(rec(it.result)?.content), it.status === "failed" || !!rec(it.result)?.isError);
 				return;
 			case "ImageView": {
-				const path = String(this.abs(it.path) ?? "");
+				const path = scalar(this.abs(it.path));
 				f.call(id, "Read", { file_path: path }, at);
 				// The image comes in the output of the `view_image` call for the same path: wait for it.
 				const same = (a: string) => (WINDOWS_PATH.test(a) ? a.toLowerCase() === path.toLowerCase() : a === path);
@@ -1033,16 +1051,16 @@ export class CodexTranslator {
 				return;
 			}
 			case "Extension": {
-				const kind = String(it.kind || "");
+				const kind = scalar(it.kind);
 				if (kind.startsWith("image_gen.")) {
-					f.call(id, "image_gen", { prompt: String(it.revisedPrompt || it.prompt || "").slice(0, 300) }, at);
+					f.call(id, "image_gen", { prompt: (scalar(it.revisedPrompt) || scalar(it.prompt)).slice(0, 300) }, at);
 					f.result(id, typeof it.savedPath === "string" ? it.savedPath : "", it.status === "failed" || !!it.failure);
 				} else if (kind.startsWith("web.")) {
-					const a: Rec = it.action && typeof it.action === "object" ? it.action : {};
+					const a: Rec = rec(it.action) ?? {};
 					if (a.url) f.call(id, "WebFetch", { url: a.url }, at);
 					else f.call(id, "WebSearch", { query: it.query || a.query || (Array.isArray(a.queries) ? a.queries[0] : "") || "" }, at);
-					const found = (Array.isArray(it.results) ? it.results : []).filter((x: unknown) => x && typeof x === "object") as Rec[];
-					f.result(id, found.slice(0, 6).map((x) => (x.title || "") + (x.url ? ` · ${x.url}` : "")).join("\n"), it.status === "failed");
+					const found = (Array.isArray(it.results) ? (it.results as unknown[]) : []).map(rec).filter((x) => x !== undefined);
+					f.result(id, found.slice(0, 6).map((x) => scalar(x.title) + (scalar(x.url) ? ` · ${scalar(x.url)}` : "")).join("\n"), it.status === "failed");
 				}
 				return;
 			}
@@ -1056,14 +1074,15 @@ export class CodexTranslator {
 export function codexFirstPrompt(lines: Iterable<string>): string | undefined {
 	for (const line of lines) {
 		if (!line.includes('"user_message"') && !line.includes('"UserMessage"')) continue;
-		let j: Rec;
+		let j: Rec | undefined;
 		try {
-			j = JSON.parse(line);
+			j = rec(parseJson(line));
 		} catch {
 			continue;
 		}
-		const p = j?.payload ?? {};
-		const t = p.type === "user_message" ? typedText(p.message) : p.type === "item_completed" && p.item?.type === "UserMessage" ? typedText(partsText(p.item.content)) : "";
+		const p = rec(j?.payload) ?? {};
+		const item = rec(p.item);
+		const t = p.type === "user_message" ? typedText(p.message) : p.type === "item_completed" && item?.type === "UserMessage" ? typedText(partsText(item.content)) : "";
 		if (t) return t;
 	}
 	return undefined;
@@ -1224,8 +1243,11 @@ export class CodexThreadReader {
 			// The format, from anywhere it shows: otherwise raw calls before the tail's first item are shown
 			// as calls of their own (doubling commands, and raising false permission alerts while they run).
 			const items = (lines: string[] | undefined) => !!lines?.some((l) => ITEM_EVENT.test(l));
-			if (items(headLines) || items(primeLines) || this.pending.some((r) => (r as Rec)?.payload?.type === "item_completed")) this.translator.useItems();
-			for (const r of this.translator.prime(parseLines(primeLines))) apply(r), n++;
+			if (items(headLines) || items(primeLines) || this.pending.some((r) => rec(rec(r)?.payload)?.type === "item_completed")) this.translator.useItems();
+			for (const r of this.translator.prime(parseLines(primeLines))) {
+				apply(r);
+				n++;
+			}
 		}
 		this.primed = true;
 		if (headLines) {
@@ -1234,7 +1256,12 @@ export class CodexThreadReader {
 		}
 		const raw = this.pending;
 		this.pending = undefined;
-		for (const r of raw) for (const rec of this.translator.translate(r as Rec)) apply(rec), n++;
+		for (const r of raw) {
+			for (const out of this.translator.translate(r)) {
+				apply(out);
+				n++;
+			}
+		}
 		await this.remember(tail);
 		return n;
 	}
@@ -1265,7 +1292,10 @@ export class CodexThreadReader {
 				} catch {
 					return; // a corrupt line: skip
 				}
-				for (const rec of this.translator.translate(r as Rec)) apply(rec), n++;
+				for (const out of this.translator.translate(r)) {
+					apply(out);
+					n++;
+				}
 			});
 			this.bad = false;
 		} catch (e) {
@@ -1286,5 +1316,5 @@ export class CodexThreadReader {
 
 /** How a Codex sub-agent thread is introduced: its role, its task (or nickname), and its parent. */
 export function codexMeta(thread: CodexThread): SubagentMeta {
-	return { agentType: thread.type, description: thread.name || thread.type || "Sub-agent", parentId: thread.parentId };
+	return { agentType: thread.type, description: thread.name || thread.type || "Sub-agent", nickname: thread.nickname, parentId: thread.parentId };
 }

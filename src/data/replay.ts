@@ -4,7 +4,9 @@ import { agentIdFromFile, isMissing, listFiles, readJson } from "./paths";
 import { MAX_EVENTS, applyRecord, isAgentTool, linkSubagent, newSession, registerSubagent, SubagentMeta, userPromptText } from "./transcript";
 import { classifyWithReason, ClassifyOptions, currentTool, indicators } from "./state";
 import { CodexThread, MAIN_AGENT, Provider, SessionModel, SessionView, TextLimits } from "./types";
+import { Rec, rec as asRec, scalar } from "./json";
 import { CodexDataError, CodexTooLarge, CodexTranslator, codexMeta, readZstText } from "./codex";
+import { t } from "../i18n";
 
 /**
  * Session replay (#8). The whole session (its main transcript and every sub-agent transcript) is
@@ -31,7 +33,6 @@ const LOOP_REPEATS = 3;
 /** Tools that legitimately repeat with the same input, as in the board's loop indicator. */
 const LOOP_IGNORED = new Set(["TodoWrite", "TaskUpdate"]);
 
-type Rec = Record<string, any>;
 
 export interface ReplaySource {
 	main: unknown[];
@@ -71,7 +72,7 @@ export interface Timeline {
 
 export class ReplayTooLarge extends Error {
 	constructor(public readonly bytes: number) {
-		super(`The session's transcripts are too large to read (${Math.round(bytes / 1024 / 1024)} MB)`);
+		super(t("replay.tooLarge", { mb: Math.round(bytes / 1024 / 1024) }));
 	}
 }
 
@@ -129,6 +130,8 @@ export async function loadSessionSource(m: SessionModel, maxBytes = REPLAY_MAX_B
 	// By provider, even with no threads listed (all unreadable, or not polled yet): a Codex session's
 	// files are never Claude transcripts.
 	if (m.provider === "codex") return loadCodexSource(m.codexThreads ?? [], maxBytes);
+	// The demo session's records are in memory: copies, as the loop goes on adding to them.
+	if (m.demo) return { main: [...m.demo.main], subs: m.demo.subs.map((x) => ({ ...x, records: [...x.records] })), bytes: 0 };
 	return loadReplaySource(m.file, m.projectDir, m.id, maxBytes);
 }
 
@@ -167,7 +170,7 @@ export async function loadCodexSource(threads: CodexThread[], maxBytes = REPLAY_
 		const sub = th.agentId !== MAIN_AGENT;
 		const tr = new CodexTranslator(th.cwd, sub ? th.born : undefined, sub ? th.agentId : undefined);
 		const records: unknown[] = [];
-		for (const r of parseJsonl(text)) records.push(...tr.translate(r as Rec));
+		for (const r of parseJsonl(text)) records.push(...tr.translate(r));
 		if (th.agentId === MAIN_AGENT) src.main = records;
 		else src.subs.push({ agentId: th.agentId, meta: codexMeta(th), records });
 	}
@@ -183,11 +186,12 @@ function recTime(rec: Rec): number {
 function streamEntries(records: unknown[], agentId: string): ReplayEntry[] {
 	const out: ReplayEntry[] = [];
 	let last = 0;
-	for (const r of records) {
-		if (!r || typeof r !== "object") continue;
-		const own = recTime(r as Rec);
+	for (const record of records) {
+		const r = asRec(record);
+		if (!r) continue;
+		const own = recTime(r);
 		if (own) last = own;
-		out.push({ rec: r as Rec, agentId, t: own || last, at: 0 });
+		out.push({ rec: r, agentId, t: own || last, at: 0 });
 	}
 	const first = out.find((e) => e.t)?.t ?? 0;
 	for (const e of out) {
@@ -251,18 +255,18 @@ export function buildTimeline(src: ReplaySource, gapCap = GAP_CAP_MS): Timeline 
 		// Older-style sub-agent records in the main file are skipped by applyRecord too.
 		if (isMain && rec.isSidechain) continue;
 		const wasRepeating = repeating > 0;
-		const content = rec.message?.content;
+		const content = asRec(rec.message)?.content;
 		if (rec.type === "user" && !rec.isMeta) {
 			const prompt = userPromptText(rec);
 			if (prompt) {
 				events++;
-				if (isMain) markers.push({ kind: "prompt", at, t: e.t, label: `You: ${firstLine(prompt)}` });
+				if (isMain) markers.push({ kind: "prompt", at, t: e.t, label: t("marker.prompt", { text: firstLine(prompt) }) });
 			}
 			if (Array.isArray(content)) {
 				for (const b of content as Rec[]) {
 					if (b?.type !== "tool_result" || !b.is_error || typeof b.tool_use_id !== "string" || failed.has(b.tool_use_id)) continue;
 					failed.add(b.tool_use_id);
-					markers.push({ kind: "error", at, t: e.t, label: `${toolNames.get(b.tool_use_id) ?? "A tool"} failed` });
+					markers.push({ kind: "error", at, t: e.t, label: t("marker.failed", { tool: toolNames.get(b.tool_use_id) ?? t("marker.aTool") }) });
 				}
 			}
 		} else if (rec.type === "assistant" && Array.isArray(content)) {
@@ -274,12 +278,12 @@ export function buildTimeline(src: ReplaySource, gapCap = GAP_CAP_MS): Timeline 
 				if (b?.type !== "tool_use" || typeof b.id !== "string" || seenTools.has(b.id)) continue;
 				seenTools.add(b.id);
 				events++;
-				const name = String(b.name ?? "tool");
+				const name = scalar(b.name) || "tool";
 				const input = (b.input ?? {}) as Rec;
 				toolNames.set(b.id, name);
 				if (isAgentTool(name)) {
 					const who = typeof input.description === "string" ? input.description : typeof input.subagent_type === "string" ? input.subagent_type : "a sub-agent";
-					markers.push({ kind: "spawn", at, t: e.t, label: `Started ${firstLine(who)}` });
+					markers.push({ kind: "spawn", at, t: e.t, label: t("marker.started", { name: firstLine(who) }) });
 				}
 				// Same rule as the board's loop indicator: the same call 3+ times among the last 30.
 				const key = LOOP_IGNORED.has(name) ? undefined : name + JSON.stringify(input);
@@ -296,7 +300,7 @@ export function buildTimeline(src: ReplaySource, gapCap = GAP_CAP_MS): Timeline 
 		}
 		expire();
 		// Judged once the record is fully counted, so a call that leaves the window in the same step is gone.
-		if (!wasRepeating && repeating > 0) markers.push({ kind: "loop", at, t: e.t, label: `Repeating ${hotName}` });
+		if (!wasRepeating && repeating > 0) markers.push({ kind: "loop", at, t: e.t, label: t("marker.repeating", { tool: hotName }) });
 	}
 	const metas = new Map(src.subs.map((s) => [s.agentId, s.meta] as const));
 	return { entries, markers, duration: at, start, end: entries.length ? entries[entries.length - 1].t : start, metas };

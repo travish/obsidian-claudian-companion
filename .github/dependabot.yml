@@ -12,6 +12,9 @@ updates:
     ignore:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # typescript-eslint, which Obsidian's lint rules need, doesn't support TypeScript 7 yet.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     target-branch: "preview"
     schedule:
       interval: "weekly"

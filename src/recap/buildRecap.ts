@@ -5,7 +5,7 @@ import { resultText, userPromptText } from "../data/transcript";
 import { MAIN_AGENT, Provider, SessionModel } from "../data/types";
 import { duration, tokens } from "../ui/format";
 
-type Rec = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+import { Rec, rec as asRec, scalar } from "../data/json";
 
 /** The recap's part of a note: re-saving replaces what is between these, and keeps the rest. */
 export const RECAP_START = "<!-- claudian-companion:recap -->";
@@ -78,11 +78,12 @@ export function collectRecap(entries: readonly ReplayEntry[], model: SessionMode
 
 	for (const e of entries) {
 		const rec = e.rec;
-		const content = rec?.message?.content;
+		const message = asRec(rec?.message);
+		const content = message?.content;
 		// Sidechain records in the main file are a sub-agent's, not the lead's.
 		const lead = e.agentId === MAIN_AGENT && rec?.isSidechain !== true;
 		if (rec?.type === "assistant") {
-			const m = rec.message?.model;
+			const m = message?.model;
 			if (typeof m === "string" && m && !m.startsWith("<")) {
 				const short = m.replace(/^claude-/, "");
 				if (!models.includes(short)) models.push(short);
@@ -90,8 +91,8 @@ export function collectRecap(entries: readonly ReplayEntry[], model: SessionMode
 			if (!Array.isArray(content)) continue;
 			for (const b of content as Rec[]) {
 				if (b?.type !== "tool_use" || typeof b.id !== "string" || calls.has(b.id)) continue;
-				const name = String(b.name ?? "tool");
-				const input: Rec = b.input && typeof b.input === "object" ? b.input : {};
+				const name = scalar(b.name) || "tool";
+				const input: Rec = asRec(b.input) ?? {};
 				const file = resolvePath(input, typeof rec.cwd === "string" && rec.cwd ? rec.cwd : model.cwd);
 				calls.set(b.id, { name, input, agentId: e.agentId, file });
 				const tally = tools.get(name) ?? { calls: 0, failed: 0 };
@@ -100,7 +101,7 @@ export function collectRecap(entries: readonly ReplayEntry[], model: SessionMode
 				if (name === "TodoWrite" && lead && Array.isArray(input.todos)) {
 					todos = (input.todos as Rec[])
 						.filter((t) => typeof t?.content === "string" && t.content.trim())
-						.map((t) => ({ content: String(t.content), status: String(t.status ?? "pending") }));
+						.map((t) => ({ content: scalar(t.content), status: scalar(t.status) || "pending" }));
 				}
 			}
 		} else if (rec?.type === "user") {

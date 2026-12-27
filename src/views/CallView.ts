@@ -1,15 +1,15 @@
-import { Component, ItemView, MarkdownRenderer, Notice, TFile, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
+import { Component, ItemView, MarkdownRenderer, Notice, TAbstractFile, TFile, TFolder, Vault, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
 import { join } from "path";
 import { PlanLookup, newPlanLookup, occupiedPaths, planNote, planTitle, planViewKey, refreshPlanFile, safeFileName, uniqueNotePath, vaultFolder } from "../data/plan";
 import type { SessionModel } from "../data/types";
 import type ClaudianCompanionPlugin from "../main";
-import { Agent, BackgroundTask, MAIN_AGENT, STATE_LABEL, SessionEvent, SessionView, ToolCall } from "../data/types";
+import { Agent, BackgroundTask, MAIN_AGENT, stateLabel, SessionEvent, SessionView, ToolCall } from "../data/types";
 import { OutputTail } from "../data/taskOutput";
 import { pendingTools } from "../data/state";
 import { isAgentTool, justEndedTaskCall } from "../data/transcript";
 import { duration, hue, relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
 import { CALL_VIEW, providerBadge, renderContextGauge, renderIndicators, sourceBadge, stateBadge } from "./shared";
-import { sessionSource } from "../data/source";
+import { SessionSource, sessionSource } from "../data/source";
 import { contextUsage, overridesFrom } from "../data/models";
 import { AgentInspector } from "./AgentInspector";
 import { ScreenContext, callKey, renderTestSummary, renderToolBody } from "./screen";
@@ -17,6 +17,11 @@ import { testSummary } from "../data/testSummary";
 import { GAP_CAP_MS, REPLAY_SPEEDS, ReplayMarker, ReplayPlayer, ReplayTooLarge, buildTimeline, loadSessionSource, replayView, stepMarker } from "../data/replay";
 import { morphChildren } from "./morph";
 import { vaultRelative } from "../data/paths";
+import { t, tn } from "../i18n";
+import { leadName } from "../settingsDefs";
+import { AVATAR_EXTENSIONS, AvatarImage, AvatarSet } from "../ui/avatars";
+import { parseNicknames, subagentNames } from "../data/nicknames";
+import { subagentNaming } from "../settingsDefs";
 
 const SPEAKING_MS = 8_000;
 const HIDE_FINISHED_MS = 2 * 60_000;
@@ -33,12 +38,8 @@ const GAP_SECONDS = GAP_CAP_MS / 1000;
 /** How often playback moves the replay on, in milliseconds. */
 const REPLAY_TICK_MS = 100;
 
-const MARKER_NAMES: Record<ReplayMarker["kind"], [string, string]> = {
-	prompt: ["prompt", "prompts"],
-	spawn: ["sub-agent", "sub-agents"],
-	error: ["failure", "failures"],
-	loop: ["repeat", "repeats"],
-};
+/** The replay legend's marker kinds, in order. */
+const MARKER_KINDS: ReplayMarker["kind"][] = ["prompt", "spawn", "error", "loop"];
 
 /** A session being replayed (#8): the call view shows it as it was at `pos` on its timeline. */
 interface ReplayState {
@@ -71,6 +72,12 @@ export class CallView extends ItemView {
 	private screenToolId: string | undefined;
 	private inspector!: AgentInspector;
 	private showFinished = false;
+	/** The avatar folder's images (#16), read again when the folder or a file in it changes. */
+	private avatars?: { folder: string; set: AvatarSet };
+	/** Sub-agents' names under the naming setting (#17), worked out once per redraw. */
+	private names?: { model: SessionModel; sig: string; names: Map<string, string> };
+	/** Avatar images that failed to load: drawn as the built-in avatar instead. */
+	private brokenAvatars = new Set<string>();
 	private screenKey = "";
 	private tickerKey = "";
 	/** Output readers for background commands, by task id (see #5). */
@@ -108,7 +115,7 @@ export class CallView extends ItemView {
 		return CALL_VIEW;
 	}
 	getDisplayText() {
-		return "Agent call";
+		return t("call.title");
 	}
 	getIcon() {
 		return "users";
@@ -185,7 +192,8 @@ export class CallView extends ItemView {
 		this.inspector = new AgentInspector(this.els.inspector, {
 			app: this.app,
 			component: this,
-			leadName: () => this.plugin.settings.leadName || "Lead",
+			leadName: () => leadName(this.plugin.settings),
+			agentName: (model, agent) => this.agentName(model, agent),
 			contextOverrides: () => overridesFrom(this.plugin.settings.contextWindows),
 			showTool: (id) => {
 				this.screenToolId = id;
@@ -202,7 +210,50 @@ export class CallView extends ItemView {
 		});
 		this.registerEvent(this.plugin.store.on("changed", () => this.render()));
 		this.registerEvent(this.plugin.store.on("poll-failed", () => this.render()));
+		const onVaultChange = (file: TAbstractFile, oldPath?: string) => {
+			const folder = this.avatars?.folder;
+			if (folder === undefined) return;
+			const inside = (path: string) => folder === "" || path === folder || path.startsWith(folder + "/");
+			if (!inside(file.path) && !(oldPath && inside(oldPath))) return;
+			this.avatars = undefined;
+			this.brokenAvatars.clear();
+			this.render();
+		};
+		this.registerEvent(this.app.vault.on("create", (f) => onVaultChange(f)));
+		this.registerEvent(this.app.vault.on("delete", (f) => onVaultChange(f)));
+		this.registerEvent(this.app.vault.on("modify", (f) => onVaultChange(f)));
+		this.registerEvent(this.app.vault.on("rename", (f, old) => onVaultChange(f, old)));
 		this.render();
+	}
+
+	/** What an agent is called on the call: the lead name, or a sub-agent's description, type or nickname. */
+	private agentName(model: SessionModel, a: Agent): string {
+		if (a.isMain) return leadName(this.plugin.settings);
+		const s = this.plugin.settings;
+		let sig = `${subagentNaming(s)}\n${s.nicknames}`;
+		for (const x of model.agents.values()) sig += `\n${x.id}:${x.type ?? ""}:${x.nickname ?? ""}:${x.firstActivity}:${x.name}`;
+		if (this.names?.model !== model || this.names.sig !== sig) {
+			this.names = { model, sig, names: subagentNames([...model.agents.values()], subagentNaming(s), parseNicknames(s.nicknames)) };
+		}
+		return this.names.names.get(a.id) ?? a.name;
+	}
+
+	/** The avatar folder's images, or undefined when the setting is empty or not a vault folder. */
+	private avatarSet(): AvatarSet | undefined {
+		const raw = this.plugin.settings.avatarFolder.trim();
+		const folder = raw ? vaultFolder(raw) : undefined;
+		if (folder === undefined) return undefined;
+		const path = folder === "" ? "/" : normalizePath(folder);
+		if (this.avatars?.folder === folder) return this.avatars.set;
+		const root = path === "/" ? this.app.vault.getRoot() : this.app.vault.getFolderByPath(path);
+		const images: AvatarImage[] = [];
+		if (root instanceof TFolder) {
+			Vault.recurseChildren(root, (f) => {
+				if (f instanceof TFile && AVATAR_EXTENSIONS.has(f.extension.toLowerCase())) images.push({ basename: f.basename, src: this.app.vault.getResourcePath(f) });
+			});
+		}
+		this.avatars = { folder, set: new AvatarSet(images) };
+		return this.avatars.set;
 	}
 
 	async onClose() {
@@ -243,11 +294,12 @@ export class CallView extends ItemView {
 		const { stage, screen, ticker } = this.els;
 		// The stage is drawn anew on every refresh and morphed into place (see morphChildren), so tiles
 		// survive; if a focused ⓘ button's tile was replaced all the same, focus moves to the new one.
-		const active = document.activeElement as HTMLElement | null;
+		const active = activeDocument.activeElement as HTMLElement | null;
 		const focusedInfo = active?.matches(".cc-tile-info") && stage.contains(active) ? active.closest<HTMLElement>(".cc-tile")?.dataset.agentId : undefined;
 		const fresh = createDiv();
 		if (v) this.renderStage(v, now, fresh);
-		else fresh.createDiv({ cls: "cc-empty", text: "Nobody's on the call yet. Start a Claudian chat or a Claude Code session in this vault." });
+		else if (this.plugin.store.loading) fresh.createDiv({ cls: "cc-empty", text: t("board.reading") });
+		else fresh.createDiv({ cls: "cc-empty", text: t("call.empty") });
 		morphChildren(stage, fresh);
 		if (!v) {
 			screen.empty();
@@ -258,7 +310,7 @@ export class CallView extends ItemView {
 			this.tickerKey = "";
 			return;
 		}
-		if (focusedInfo && !stage.contains(document.activeElement)) this.infoButton(focusedInfo)?.focus();
+		if (focusedInfo && !stage.contains(activeDocument.activeElement)) this.infoButton(focusedInfo)?.focus();
 		if (this.inspectAgent && v.model.agents.has(this.inspectAgent))
 			this.inspector.render(v.model, this.inspectAgent, now, v.state === "working" || v.state === "needs-you");
 		else this.inspector.clear();
@@ -278,42 +330,42 @@ export class CallView extends ItemView {
 	private buildHeader(h: HTMLElement, v: SessionView | undefined, now: number) {
 		const row = h.createDiv({ cls: "cc-call-row" });
 		if (this.replay) {
-			row.createSpan({ cls: "cc-replay-badge", text: "Replay" });
-			row.createSpan({ cls: "cc-muted cc-replay-note", text: "The session as it was at the time shown below" });
+			row.createSpan({ cls: "cc-replay-badge", text: t("call.replayBadge") });
+			row.createSpan({ cls: "cc-muted cc-replay-note", text: t("call.replayNote") });
 		} else {
 			const select = row.createEl("select", { cls: "dropdown cc-session-select" });
-			select.createEl("option", { value: "", text: this.plugin.settings.followNewest ? "Follow newest session" : "Most urgent session" });
+			select.createEl("option", { value: "", text: this.plugin.settings.followNewest ? t("call.followNewest") : t("call.mostUrgent") });
 			for (const s of this.plugin.store.sessions()) {
 				const opt = select.createEl("option", {
 					value: s.model.id,
-					text: `${STATE_LABEL[s.state]} · ${sessionTitle(s).slice(0, 60)}`,
+					text: `${stateLabel(s.state)} · ${sessionTitle(s).slice(0, 60)}`,
 				});
 				if (s.model.id === this.pinned) opt.selected = true;
 			}
 			select.onchange = () => this.showSession(select.value || undefined);
 		}
 
-		const fin = row.createEl("button", { cls: "clickable-icon", attr: { "aria-label": this.showFinished ? "Hide finished sub-agents" : "Show finished sub-agents" } });
+		const fin = row.createEl("button", { cls: "clickable-icon", attr: { "aria-label": this.showFinished ? t("call.hideFinished") : t("call.showFinished") } });
 		setIcon(fin, this.showFinished ? "eye" : "eye-off");
 		fin.onclick = () => {
 			this.showFinished = !this.showFinished;
 			this.render();
 		};
 		if (v && !this.replay) {
-			const replay = row.createEl("button", { cls: "clickable-icon cc-replay-start", attr: { "aria-label": "Replay this session" } });
+			const replay = row.createEl("button", { cls: "clickable-icon cc-replay-start", attr: { "aria-label": t("board.replay") } });
 			setIcon(replay, "history");
 			replay.disabled = this.replayLoading;
 			replay.onclick = () => void this.startReplay(v.model.id);
 		}
 		if (v) {
 			const id = this.replay?.sessionId ?? v.model.id;
-			const recap = row.createEl("button", { cls: "clickable-icon cc-recap-save", attr: { "aria-label": "Save recap as note" } });
+			const recap = row.createEl("button", { cls: "clickable-icon cc-recap-save", attr: { "aria-label": t("board.saveRecap") } });
 			setIcon(recap, "file-text");
 			recap.onclick = () => void this.plugin.saveRecap(id);
 		}
 		if (!v) return;
 		const info = h.createDiv({ cls: "cc-call-info" });
-		stateBadge(info, v.state, STATE_LABEL[v.state]);
+		stateBadge(info, v.state, stateLabel(v.state));
 		// In replay, the title the session has now: early on, the transcript may not have one yet.
 		if (v.model.provider === "codex") providerBadge(info, v.model.provider);
 		sourceBadge(info, sessionSource(v.model.provider, v.model.entrypoint));
@@ -344,16 +396,17 @@ export class CallView extends ItemView {
 			: undefined;
 		const pending = pendingTools(v.model);
 
+		const avatars = this.avatarSet();
 		const walk = (a: Agent, depth: number, parent: HTMLElement) => {
-			this.tile(parent, v, a, depth, a === speaker, pending.find((c) => c.agentId === a.id && !isAgentTool(c.name)), now);
+			this.tile(parent, v, a, depth, a === speaker, pending.find((c) => c.agentId === a.id && !isAgentTool(c.name)), now, avatars);
 			for (const c of children.get(a.id) ?? []) walk(c, depth + 1, parent);
 		};
 		walk(v.model.agents.get(MAIN_AGENT)!, 0, stage);
 		const hidden = agents.filter((a) => !visible(a)).length;
-		if (hidden) stage.createDiv({ cls: "cc-muted cc-hidden-note", text: `${hidden} finished sub-agent${hidden > 1 ? "s" : ""} hidden` });
+		if (hidden) stage.createDiv({ cls: "cc-muted cc-hidden-note", text: tn("call.hidden", hidden) });
 	}
 
-	private tile(parent: HTMLElement, v: SessionView, a: Agent, depth: number, speaking: boolean, running: ToolCall | undefined, now: number) {
+	private tile(parent: HTMLElement, v: SessionView, a: Agent, depth: number, speaking: boolean, running: ToolCall | undefined, now: number, avatars?: AvatarSet) {
 		const idle = a.finished || now - a.lastActivity > SPEAKING_MS * 4 || v.state === "done";
 		const tile = parent.createDiv({
 			cls: ["cc-tile", speaking ? "is-speaking" : "", idle ? "is-idle" : "", this.focusAgent === a.id ? "is-focused" : ""].filter(Boolean),
@@ -374,17 +427,35 @@ export class CallView extends ItemView {
 			ev.preventDefault();
 			this.inspect(a.id);
 		};
-		avatar(tile.createDiv({ cls: "cc-avatar" }), a.isMain);
+		const image = avatars?.pick({
+			isMain: a.isMain,
+			key: a.isMain ? v.model.id : a.id,
+			names: a.isMain ? [leadName(this.plugin.settings)] : [this.agentName(v.model, a), a.name, a.type],
+		});
+		const avatarEl = tile.createDiv({ cls: a.isMain ? "cc-avatar is-lead" : "cc-avatar" });
+		if (image && !this.brokenAvatars.has(image.src)) {
+			avatarEl.addClass("has-image");
+			const img = avatarEl.createEl("img", { cls: "cc-avatar-img", attr: { src: image.src, alt: "", draggable: "false" } });
+			img.onerror = () => {
+				// A file that isn't an image after all: the built-in avatar from now on.
+				this.brokenAvatars.add(image.src);
+				avatarEl.empty();
+				avatarEl.removeClass("has-image");
+				avatar(avatarEl, a.isMain);
+			};
+		} else avatar(avatarEl, a.isMain);
 		const body = tile.createDiv({ cls: "cc-tile-body" });
 		const name = body.createDiv({ cls: "cc-tile-name" });
-		name.createSpan({ text: a.isMain ? this.plugin.settings.leadName || "Lead" : a.name });
-		if (a.type) name.createSpan({ cls: "cc-muted cc-tile-type", text: a.type });
+		const shown = this.agentName(v.model, a);
+		// A nickname or type hides the task description: it stays in the tooltip.
+		name.createSpan({ text: shown, attr: shown !== a.name ? { title: a.name } : {} });
+		if (a.type && a.type !== shown) name.createSpan({ cls: "cc-muted cc-tile-type", text: a.type });
 		const status = body.createDiv({ cls: "cc-tile-status" });
 		if (running) {
 			status.setText(`${toolSummary(running.name, running.input)} · ${duration(now - running.start)}`);
 			status.addClass("is-running");
-		} else if (a.finished) status.setText("done");
-		else if (speaking) status.setText("talking…");
+		} else if (a.finished) status.setText(t("call.done"));
+		else if (speaking) status.setText(t("call.talking"));
 		else status.setText(relTime(a.lastActivity, now));
 		const stats = body.createDiv({ cls: "cc-tile-stats cc-muted" });
 		stats.createSpan({ text: `⚡ ${tokens(a.outputTokens)}` });
@@ -394,7 +465,7 @@ export class CallView extends ItemView {
 
 		const info = tile.createEl("button", {
 			cls: "clickable-icon cc-tile-info" + (this.inspectAgent === a.id ? " is-active" : ""),
-			attr: { "aria-label": this.inspectAgent === a.id ? "Close inspector" : `Inspect ${a.isMain ? "lead" : a.name}` },
+			attr: { "aria-label": this.inspectAgent === a.id ? t("call.closeInspector") : a.isMain ? t("call.inspectLead") : t("call.inspect", { name: shown }) },
 		});
 		setIcon(info, "info");
 		info.onclick = (ev) => {
@@ -467,8 +538,8 @@ export class CallView extends ItemView {
 		out.dataset.shown = shown;
 		out.empty();
 		if (tail.text) out.appendText(tail.text);
-		else out.createSpan({ cls: "cc-muted", text: tail.error ? "" : tail.attempted ? "(no output yet)" : "Reading output…" });
-		if (tail.error) out.createDiv({ cls: "cc-task-error", text: `Can't read the output: ${tail.error}` });
+		else out.createSpan({ cls: "cc-muted", text: tail.error ? "" : tail.attempted ? t("call.noOutputYet") : t("call.readingOutput") });
+		if (tail.error) out.createDiv({ cls: "cc-task-error", text: t("call.cantReadOutput", { error: tail.error }) });
 		if (atEnd || force) out.scrollTop = out.scrollHeight;
 		const summary = this.els.screen.querySelector<HTMLElement>(".cc-test-summary");
 		if (summary) renderTestSummary(summary, testSummary(tail.text));
@@ -523,25 +594,25 @@ export class CallView extends ItemView {
 		this.screenKey = key;
 		screen.empty();
 		if (!call) {
-			screen.createDiv({ cls: "cc-muted cc-screen-empty", text: "Shared screen: nothing yet." });
+			screen.createDiv({ cls: "cc-muted cc-screen-empty", text: t("call.screenEmpty") });
 			return;
 		}
 		const bar = screen.createDiv({ cls: "cc-screen-bar" });
 		const who = v.model.agents.get(call.agentId);
 		bar.createSpan({ cls: "cc-screen-tool", text: call.name });
-		bar.createSpan({ cls: "cc-muted", text: who?.isMain ? this.plugin.settings.leadName || "Lead" : who?.name ?? "" });
+		bar.createSpan({ cls: "cc-muted", text: who ? this.agentName(v.model, who) : "" });
 		if (task) {
-			bar.createSpan({ cls: "cc-screen-bg", text: "background" });
+			bar.createSpan({ cls: "cc-screen-bg", text: t("call.background") });
 			// The output file holds what the command printed by now, not by the moment replayed.
-			if (this.replay) bar.createSpan({ cls: "cc-muted", text: "output as it is now" });
+			if (this.replay) bar.createSpan({ cls: "cc-muted", text: t("call.outputNow") });
 			if (taskRunning) bar.createSpan({ cls: "cc-screen-elapsed is-running", text: duration(now - task.start) });
 			else if (task.end !== undefined)
-				bar.createSpan({ cls: "cc-muted", text: `${duration(task.end - task.start)} · ${task.status ?? "ended"}` });
-			else bar.createSpan({ cls: "cc-muted", text: "no longer running" });
+				bar.createSpan({ cls: "cc-muted", text: `${duration(task.end - task.start)} · ${task.status ?? t("call.ended")}` });
+			else bar.createSpan({ cls: "cc-muted", text: t("call.noLongerRunning") });
 		} else if (call.end === undefined) bar.createSpan({ cls: "cc-screen-elapsed is-running", text: duration(now - call.start) });
-		else bar.createSpan({ cls: "cc-muted", text: `${duration(call.end - call.start)}${call.isError ? " · failed" : ""}` });
+		else bar.createSpan({ cls: "cc-muted", text: `${duration(call.end - call.start)}${call.isError ? ` · ${t("call.failed")}` : ""}` });
 		if (picked) {
-			const back = bar.createEl("button", { cls: "cc-screen-back", text: "Back to live" });
+			const back = bar.createEl("button", { cls: "cc-screen-back", text: t("call.backToLive") });
 			back.onclick = () => {
 				this.screenToolId = undefined;
 				this.screenKey = "";
@@ -553,6 +624,8 @@ export class CallView extends ItemView {
 			// A replay shows the image as it was read; the vault's copy may have changed since.
 			vaultImage: (p) => (this.replay ? undefined : this.vaultImage(p)),
 			background: task ? { running: taskRunning } : undefined,
+			// Not in a replay: the question was answered long ago.
+			answerIn: this.replay ? undefined : answerPlace(sessionSource(v.model.provider, v.model.entrypoint)),
 		};
 		renderToolBody(screen.createDiv({ cls: "cc-screen-body" + (call.isError ? " is-error" : "") }), call, ctx);
 		const outEl = screen.querySelector<HTMLElement>(".cc-task-output");
@@ -580,7 +653,7 @@ export class CallView extends ItemView {
 			const clipped = maxChars > 0 && flat.length > maxChars;
 			const row = ticker.createDiv({ cls: `cc-line cc-line-${e.kind}${open ? " is-expanded" : ""}` });
 			const a = v.model.agents.get(e.agentId);
-			const who = e.kind === "prompt" ? (e.agentId === MAIN_AGENT ? "You" : "Brief") : a?.isMain ? this.plugin.settings.leadName || "Lead" : a?.name ?? "Agent";
+			const who = e.kind === "prompt" ? (e.agentId === MAIN_AGENT ? t("call.you") : t("call.brief")) : a ? this.agentName(v.model, a) : t("call.agent");
 			row.createSpan({ cls: "cc-line-who", text: who });
 			const body = row.createDiv({ cls: "cc-line-text" });
 			if (open) {
@@ -592,7 +665,7 @@ export class CallView extends ItemView {
 					body.style.setProperty("--cc-clamp", String(maxLines));
 				}
 			}
-			row.setAttr("aria-label", open ? "Click to collapse" : "Click to show the whole message");
+			row.setAttr("aria-label", open ? t("call.collapse") : t("call.expand"));
 			row.onclick = (ev) => {
 				// Let links and selections inside an expanded message work.
 				if ((ev.target as HTMLElement).closest("a") || window.getSelection()?.toString()) return;
@@ -609,7 +682,7 @@ export class CallView extends ItemView {
 	async startReplay(sessionId: string) {
 		const v = this.plugin.store.get(sessionId);
 		if (!v) {
-			new Notice("That session isn't on the board any more.");
+			new Notice(t("notice.sessionGone"));
 			return;
 		}
 		// The newest request wins: one still loading is dropped when it finishes.
@@ -618,7 +691,7 @@ export class CallView extends ItemView {
 		this.endReplay();
 		// Redraw the header now: its Replay button turns disabled, so clicks can't start another load.
 		this.render();
-		this.replayMessage("Loading the session…");
+		this.replayMessage(t("replay.loading"));
 		try {
 			const m = v.model;
 			const source = await loadSessionSource(m);
@@ -626,7 +699,7 @@ export class CallView extends ItemView {
 			if (req !== this.replayRequest) return;
 			const timeline = buildTimeline(source);
 			if (!timeline.entries.length) {
-				new Notice("There's nothing to replay in this session yet.");
+				new Notice(t("replay.nothing"));
 				this.hideReplayBar();
 				return;
 			}
@@ -638,7 +711,7 @@ export class CallView extends ItemView {
 				file: m.file,
 				projectDir: m.projectDir,
 				limits: { messageChars: s.storedMessageChars, resultChars: s.storedResultChars },
-				leadName: s.leadName,
+				leadName: leadName(s),
 			});
 			this.pinned = sessionId;
 			this.resetSelection();
@@ -649,7 +722,7 @@ export class CallView extends ItemView {
 			this.play(true);
 		} catch (e) {
 			if (req !== this.replayRequest) return;
-			new Notice(e instanceof ReplayTooLarge ? `${e.message}.` : `Couldn't load the session for replay: ${(e as Error).message}`);
+			new Notice(e instanceof ReplayTooLarge ? `${e.message}.` : t("replay.failed", { error: (e as Error).message }));
 			this.hideReplayBar();
 		} finally {
 			if (req === this.replayRequest) {
@@ -680,7 +753,7 @@ export class CallView extends ItemView {
 	private endReplay() {
 		if (!this.replay) return;
 		this.stopReplayTimer();
-		if (this.replayFrame) cancelAnimationFrame(this.replayFrame);
+		if (this.replayFrame) window.cancelAnimationFrame(this.replayFrame);
 		this.replayFrame = 0;
 		this.replay = undefined;
 		this.hideReplayBar();
@@ -745,7 +818,7 @@ export class CallView extends ItemView {
 		if (i >= 0) this.goToMarker(i);
 		else {
 			this.seekTo(dir < 0 ? 0 : r.player.timeline.duration);
-			r.ui?.caption.setText(dir < 0 ? "Start of the session" : "End of the session");
+			r.ui?.caption.setText(dir < 0 ? t("replay.start") : t("replay.end"));
 		}
 	}
 
@@ -762,7 +835,7 @@ export class CallView extends ItemView {
 	/** Redraw at most once a frame while the scrubber is dragged. */
 	private scheduleReplayRender() {
 		if (this.replayFrame) return;
-		this.replayFrame = requestAnimationFrame(() => {
+		this.replayFrame = window.requestAnimationFrame(() => {
 			this.replayFrame = 0;
 			this.render();
 		});
@@ -795,14 +868,14 @@ export class CallView extends ItemView {
 			b.onclick = onclick;
 			return b;
 		};
-		button("skip-back", "Previous marker", () => this.jumpMarker(-1));
+		button("skip-back", t("replay.previous"), () => this.jumpMarker(-1));
 		const play = button("play", "Play", () => this.play(!r.playing));
 		play.addClass("cc-replay-play");
-		button("skip-forward", "Next marker", () => this.jumpMarker(1));
-		const time = controls.createSpan({ cls: "cc-replay-time", attr: { title: `Pauses longer than ${GAP_SECONDS}s are shortened to ${GAP_SECONDS}s` } });
-		const group = controls.createDiv({ cls: "cc-replay-speeds", attr: { role: "group", "aria-label": "Playback speed" } });
+		button("skip-forward", t("replay.next"), () => this.jumpMarker(1));
+		const time = controls.createSpan({ cls: "cc-replay-time", attr: { title: t("replay.gaps", { s: GAP_SECONDS }) } });
+		const group = controls.createDiv({ cls: "cc-replay-speeds", attr: { role: "group", "aria-label": t("replay.speed") } });
 		const speeds = REPLAY_SPEEDS.map((n) => {
-			const b = group.createEl("button", { text: `${n}×`, attr: { "aria-label": `Play at ${n}× speed` } });
+			const b = group.createEl("button", { text: `${n}×`, attr: { "aria-label": t("replay.playAt", { n }) } });
 			b.onclick = () => {
 				r.speed = n;
 				r.lastTick = performance.now();
@@ -810,7 +883,7 @@ export class CallView extends ItemView {
 			};
 			return b;
 		});
-		const exit = controls.createEl("button", { cls: "cc-replay-exit", text: "Exit replay" });
+		const exit = controls.createEl("button", { cls: "cc-replay-exit", text: t("replay.exit") });
 		exit.onclick = () => this.exitReplay();
 
 		const track = el.createDiv({ cls: "cc-replay-track" });
@@ -826,7 +899,7 @@ export class CallView extends ItemView {
 		const range = track.createEl("input", {
 			cls: "cc-replay-range",
 			// Step 1: the end of the timeline needn't be a round number, and the scrubber must reach it.
-			attr: { type: "range", min: "0", max: String(tl.duration), step: "1", "aria-label": "Replay position" },
+			attr: { type: "range", min: "0", max: String(tl.duration), step: "1", "aria-label": t("replay.position") },
 		});
 		range.oninput = () => {
 			r.pos = Number(range.value);
@@ -850,12 +923,12 @@ export class CallView extends ItemView {
 		};
 
 		const legend = el.createDiv({ cls: "cc-replay-legend cc-muted" });
-		for (const kind of Object.keys(MARKER_NAMES) as ReplayMarker["kind"][]) {
+		for (const kind of MARKER_KINDS) {
 			const n = tl.markers.filter((m) => m.kind === kind).length;
 			if (!n) continue;
 			const item = legend.createSpan({ cls: "cc-replay-legend-item" });
 			item.createSpan({ cls: `cc-replay-marker is-${kind}` });
-			item.appendText(`${n} ${MARKER_NAMES[kind][n === 1 ? 0 : 1]}`);
+			item.appendText(tn(`replay.${kind}`, n));
 		}
 		const caption = el.createDiv({ cls: "cc-replay-caption", attr: { "aria-live": "polite" } });
 		r.ui = { play, time, range, speeds, caption };
@@ -867,10 +940,10 @@ export class CallView extends ItemView {
 		if (!r?.ui) return;
 		const { play, time, range, speeds } = r.ui;
 		setIcon(play, r.playing ? "pause" : "play");
-		play.setAttr("aria-label", r.playing ? "Pause" : "Play");
+		play.setAttr("aria-label", r.playing ? t("replay.pause") : t("replay.play"));
 		time.setText(`${clockTime(r.player.clockAt(r.pos))} · ${duration(r.pos)} / ${duration(r.player.timeline.duration)}`);
 		if (!r.dragging) range.value = String(r.pos);
-		range.setAttr("aria-valuetext", `${duration(r.pos)} of ${duration(r.player.timeline.duration)}, ${clockTime(r.player.clockAt(r.pos))}`);
+		range.setAttr("aria-valuetext", t("replay.positionText", { pos: duration(r.pos), total: duration(r.player.timeline.duration), clock: clockTime(r.player.clockAt(r.pos)) }));
 		speeds.forEach((b, i) => {
 			const on = REPLAY_SPEEDS[i] === r.speed;
 			b.toggleClass("is-active", on);
@@ -878,8 +951,9 @@ export class CallView extends ItemView {
 		});
 	}
 
-	private plansDir(): string {
-		return join(this.plugin.store.claudeDir, "plans");
+	/** The plans folder of the Claude config folder the session was read from. */
+	private plansDir(model: SessionModel): string {
+		return join(this.plugin.store.claudeDirOf(model), "plans");
 	}
 
 	/**
@@ -898,7 +972,7 @@ export class CallView extends ItemView {
 		void (async () => {
 			let changed = false;
 			try {
-				changed = await refreshPlanFile(state.lookup, this.plansDir(), id, v.model.plan?.path, Date.now(), PLAN_SEARCH_MS);
+				changed = await refreshPlanFile(state.lookup, this.plansDir(v.model), id, v.model.plan?.path, Date.now(), PLAN_SEARCH_MS);
 			} catch {
 				// The plans folder couldn't be listed; the transcript's text is shown meanwhile.
 			} finally {
@@ -921,7 +995,7 @@ export class CallView extends ItemView {
 	private renderPlan(v: SessionView) {
 		const file = this.replay ? undefined : this.plans.get(v.model.id)?.lookup.file;
 		const fromFile = file?.text !== undefined;
-		const text = fromFile ? file!.text! : v.model.plan?.text;
+		const text = fromFile ? file.text! : v.model.plan?.text;
 		if (!text?.trim()) {
 			if (this.planKey !== "none") {
 				this.clearPlan();
@@ -930,14 +1004,14 @@ export class CallView extends ItemView {
 			return;
 		}
 		const plan = v.model.plan;
-		const updated = fromFile ? file!.mtimeMs : plan?.t ?? 0;
+		const updated = fromFile ? file.mtimeMs : plan?.t ?? 0;
 		const key = planViewKey(v.model.id, this.planOpen, fromFile ? file : undefined, plan, text);
 		if (key === this.planKey) return;
 		this.planKey = key;
 		const el = this.els.plan;
 		// Rebuilding replaces the buttons: keep keyboard focus on the one that had it.
-		const active = document.activeElement;
-		const refocus = active instanceof HTMLElement && el.contains(active) ? (active.matches(".cc-plan-save") ? ".cc-plan-save" : ".cc-plan-toggle") : undefined;
+		const active = activeDocument.activeElement;
+		const refocus = active && el.contains(active) ? (active.matches(".cc-plan-save") ? ".cc-plan-save" : ".cc-plan-toggle") : undefined;
 		el.empty();
 		el.show();
 		if (this.planComponent) this.removeChild(this.planComponent);
@@ -946,10 +1020,10 @@ export class CallView extends ItemView {
 		const head = el.createDiv({ cls: "cc-plan-head" });
 		const toggle = head.createEl("button", {
 			cls: "cc-plan-toggle",
-			attr: { "aria-expanded": String(this.planOpen), "aria-label": this.planOpen ? "Hide the plan" : "Show the plan" },
+			attr: { "aria-expanded": String(this.planOpen), "aria-label": this.planOpen ? t("plan.hide") : t("plan.show") },
 		});
 		setIcon(toggle.createSpan({ cls: "cc-plan-chevron" }), this.planOpen ? "chevron-down" : "chevron-right");
-		toggle.createSpan({ cls: "cc-plan-label", text: "Plan" });
+		toggle.createSpan({ cls: "cc-plan-label", text: t("plan.label") });
 		toggle.createSpan({ cls: "cc-plan-title", text: title });
 		toggle.onclick = () => {
 			this.planOpen = !this.planOpen;
@@ -957,18 +1031,18 @@ export class CallView extends ItemView {
 			const cur = this.current();
 			if (cur) this.renderPlan(cur);
 		};
-		if (plan?.approved) head.createSpan({ cls: "cc-plan-approved", text: "approved" });
+		if (plan?.approved) head.createSpan({ cls: "cc-plan-approved", text: t("plan.approved") });
 		if (updated) {
 			const d = new Date(updated);
 			const sameDay = d.toDateString() === new Date().toDateString();
 			const when = sameDay ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString();
-			head.createSpan({ cls: "cc-muted cc-plan-time", text: `updated ${when}`, attr: { title: d.toLocaleString() } });
+			head.createSpan({ cls: "cc-muted cc-plan-time", text: t("plan.updated", { when }), attr: { title: d.toLocaleString() } });
 		}
-		const save = head.createEl("button", { cls: "cc-plan-save", text: "Save as note" });
+		const save = head.createEl("button", { cls: "cc-plan-save", text: t("plan.save") });
 		save.disabled = this.savingPlan;
 		// Everything saved is taken now, with the text: a poll during the save mustn't mix in a newer state.
 		const approved = plan?.approved;
-		save.onclick = () => void this.savePlan(v.model, text, title, updated, approved, fromFile ? file!.path : plan?.path);
+		save.onclick = () => void this.savePlan(v.model, text, title, updated, approved, fromFile ? file.path : plan?.path);
 		if (refocus) el.querySelector<HTMLElement>(refocus)?.focus();
 		if (!this.planOpen) return;
 		const body = el.createDiv({ cls: "cc-plan-body markdown-rendered" });
@@ -991,7 +1065,7 @@ export class CallView extends ItemView {
 		try {
 			const setting = vaultFolder(this.plugin.settings.planFolder);
 			if (setting === undefined) {
-				new Notice("Couldn't save the plan: the plan folder setting must be a folder inside the vault.");
+				new Notice(t("plan.badFolder"));
 				return;
 			}
 			const folder = setting && normalizePath(setting);
@@ -1009,10 +1083,10 @@ export class CallView extends ItemView {
 				planFile,
 			});
 			const file = await this.app.vault.create(path, note);
-			new Notice(`Plan saved to ${path}`);
+			new Notice(t("plan.saved", { path }));
 			await this.app.workspace.getLeaf("tab").openFile(file);
 		} catch (e) {
-			new Notice(`Couldn't save the plan: ${(e as Error).message}`);
+			new Notice(t("plan.saveFailed", { error: (e as Error).message }));
 		} finally {
 			this.savingPlan = false;
 			setDisabled(false);
@@ -1062,4 +1136,9 @@ function clockTime(t: number): string {
 	const d = new Date(t);
 	const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 	return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+}
+
+/** Where you answer a session's question, for the shared screen. */
+function answerPlace(source: SessionSource | undefined): string | undefined {
+	return source === "claudian" ? t("call.answerInClaudian") : source === "terminal" ? t("call.answerInTerminal") : undefined;
 }

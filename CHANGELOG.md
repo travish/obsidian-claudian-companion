@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.4.0](https://github.com/travish/obsidian-claudian-companion/compare/0.3.1...0.4.0) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* **manifest:** Obsidian 1.8.7 or later is required. Older versions stay on 0.3.1.
+
+### Features
+
+* **call:** custom avatars from a vault folder ([8731d4e](https://github.com/travish/obsidian-claudian-companion/commit/8731d4e37e87dc265c0ebf5246918f4589caffee)), refs [#16](https://github.com/travish/obsidian-claudian-companion/issues/16)
+* **call:** show agent questions on the shared screen ([6cfadf7](https://github.com/travish/obsidian-claudian-companion/commit/6cfadf7888b6765730ee487ea6e84f05141a9747)), refs [#116](https://github.com/travish/obsidian-claudian-companion/issues/116)
+* **call:** sub-agent nicknames ([cff986e](https://github.com/travish/obsidian-claudian-companion/commit/cff986e1fbf677c0a98f1feb69585567a6b989cb)), refs [#17](https://github.com/travish/obsidian-claudian-companion/issues/17)
+* **data:** read multiple Claude config folders ([34228e5](https://github.com/travish/obsidian-claudian-companion/commit/34228e56fe716fd669c814ddb526cb884351549e)), refs [#18](https://github.com/travish/obsidian-claudian-companion/issues/18)
+* **demo:** add demo mode with a made-up session ([0b41788](https://github.com/travish/obsidian-claudian-companion/commit/0b41788e6c3e2cc06ea6d4660bd4f7858acde560)), refs [#14](https://github.com/travish/obsidian-claudian-companion/issues/14)
+* **i18n:** show the plugin's screens in Obsidian's language, with Spanish ([72c8c9a](https://github.com/travish/obsidian-claudian-companion/commit/72c8c9aa5598f57fd486c73e51fa4891124f8be5)), refs [#15](https://github.com/travish/obsidian-claudian-companion/issues/15)
+* **manifest:** require Obsidian 1.8.7, and document file access ([c830716](https://github.com/travish/obsidian-claudian-companion/commit/c830716b5af12392c578b5fc9de83f7cfb1900f5))
+* **settings:** declare settings so Obsidian's settings search finds them ([dd4d1c0](https://github.com/travish/obsidian-claudian-companion/commit/dd4d1c0d62bff9ffa4d8b42bef89c6e969793ec6)), refs [#110](https://github.com/travish/obsidian-claudian-companion/issues/110)
+
+
+### Bug Fixes
+
+* **call:** keep nicknames steady while a new sub-agent hasn't acted yet ([682bf63](https://github.com/travish/obsidian-claudian-companion/commit/682bf63264728855385c278ef9f545460af0aa25)), refs [#17](https://github.com/travish/obsidian-claudian-companion/issues/17)
+* **demo:** end the demo with a longer summary that matches its answer ([5aee163](https://github.com/travish/obsidian-claudian-companion/commit/5aee163f27bbbab33b8932bff60b897558888fcf))
+
 ## [0.3.1](https://github.com/travish/obsidian-claudian-companion/compare/0.3.0...0.3.1) (2026-12-27)
 
 

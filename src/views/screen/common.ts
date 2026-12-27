@@ -1,4 +1,5 @@
 import type { ToolCall } from "../../data/types";
+import { t } from "../../i18n";
 import { imageDataUrl } from "../../data/toolResults";
 
 export const SCREEN_MAX_LINES = 400;
@@ -9,6 +10,8 @@ export interface ScreenContext {
 	link(path: string): HTMLElement;
 	/** A resource URL for an image file inside the vault, or undefined. */
 	vaultImage(path: string): string | undefined;
+	/** Where you answer the session's questions ("Claudian", "the terminal"), when known and live. */
+	answerIn?: string;
 	/** Set when the call started a background command; its output is filled in by the view. */
 	background?: { running: boolean };
 }
@@ -34,7 +37,7 @@ export function diffBlock(parent: HTMLElement, oldText: string, newText: string)
 /** The call's result text, or "running…" while it has none. */
 export function renderResult(el: HTMLElement, call: ToolCall, lines = 80) {
 	if (call.result) el.createEl("pre", { cls: "cc-result", text: clipLines(call.result, lines) });
-	else if (call.end === undefined) el.createDiv({ cls: "cc-muted", text: "running…" });
+	else if (call.end === undefined) el.createDiv({ cls: "cc-muted", text: t("screen.running") });
 }
 
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i;
@@ -52,7 +55,7 @@ export function renderImage(el: HTMLElement, call: ToolCall, ctx: ScreenContext,
 	const src = fromVault ?? (call.image ? imageDataUrl(call.image) : undefined);
 	if (src) {
 		const name = path ? path.replace(/^.*[\\/]/, "") : "";
-		el.createEl("img", { cls: "cc-screen-image", attr: { src, alt: name ? `Image: ${name}` : "Image from the tool result" } });
+		el.createEl("img", { cls: "cc-screen-image", attr: { src, alt: name ? t("screen.image", { name }) : t("screen.imageFromResult") } });
 		return true;
 	}
 	if (call.imageNote) {

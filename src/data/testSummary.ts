@@ -1,4 +1,5 @@
 import { stripAnsi } from "./taskOutput";
+import { t, tn } from "../i18n";
 
 /** Pass/fail counts found in a test runner's output. */
 export interface TestSummary {
@@ -14,7 +15,7 @@ export interface TestSummary {
 
 function lastMatch(re: RegExp, text: string): RegExpExecArray | undefined {
 	let last: RegExpExecArray | undefined;
-	for (const m of text.matchAll(re)) last = m as RegExpExecArray;
+	for (const m of text.matchAll(re)) last = m;
 	return last;
 }
 
@@ -171,9 +172,9 @@ export function testsFailed(s: TestSummary): boolean {
 /** "2 failed · 110 passed · 1 skipped" (failures first, zero counts left out). */
 export function testSummaryText(s: TestSummary): string {
 	const parts: string[] = [];
-	if (s.failedFiles) parts.push(`${s.failedFiles} ${s.runner === "jest" ? "suite" : "file"}${s.failedFiles === 1 ? "" : "s"} failed`);
-	if (s.failed) parts.push(`${s.failed} failed`);
-	parts.push(`${s.passed} passed`);
-	if (s.skipped) parts.push(`${s.skipped} skipped`);
-	return `${s.runner}: ${parts.join(" · ")}${s.unit === "packages" ? " (packages)" : ""}`;
+	if (s.failedFiles) parts.push(tn(s.runner === "jest" ? "tests.failedSuites" : "tests.failedFiles", s.failedFiles));
+	if (s.failed) parts.push(t("tests.failed", { n: s.failed }));
+	parts.push(t("tests.passed", { n: s.passed }));
+	if (s.skipped) parts.push(t("tests.skipped", { n: s.skipped }));
+	return `${s.runner}: ${parts.join(" · ")}${s.unit === "packages" ? t("tests.packages") : ""}`;
 }
