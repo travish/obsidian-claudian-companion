@@ -105,6 +105,11 @@
 .cc-tile.is-speaking { border-color: hsl(var(--cc-hue) 70% 55%); box-shadow: 0 0 0 2px hsla(var(--cc-hue), 70%, 55%, .25); }
 .cc-avatar { flex: none; width: 40px; height: 40px; }
 .cc-av-head { fill: hsl(var(--cc-hue) 55% 50%); }
+.cc-avatar-img { display: block; width: 40px; height: 40px; border-radius: 9px; object-fit: cover; box-shadow: 0 0 0 2px hsl(var(--cc-hue) 55% 50%); transition: box-shadow .2s, opacity .2s, filter .2s; }
+.cc-avatar.is-lead .cc-avatar-img { box-shadow: 0 0 0 2px var(--color-yellow); }
+.cc-tile.is-speaking .cc-avatar-img { animation: cc-av-pulse .7s infinite alternate; }
+.cc-tile.is-idle .cc-avatar-img { opacity: .6; filter: grayscale(.6); }
+@keyframes cc-av-pulse { to { box-shadow: 0 0 0 4px hsl(var(--cc-hue) 55% 50% / .55); } }
 .cc-av-crown { fill: var(--color-yellow); }
 .cc-av-antenna { stroke: hsl(var(--cc-hue) 55% 50%); stroke-width: 2; stroke-linecap: round; }
 .cc-av-eye { fill: #fff; }
@@ -185,7 +190,7 @@
 @keyframes cc-blink { 50% { opacity: 0; } }
 
 @media (prefers-reduced-motion: reduce) {
-  .cc-tile.is-speaking .cc-av-mouth, .cc-statusbar.cc-needs-you .cc-statusbar-dot, .cc-cursor { animation: none; }
+  .cc-tile.is-speaking .cc-av-mouth, .cc-tile.is-speaking .cc-avatar-img, .cc-statusbar.cc-needs-you .cc-statusbar-dot, .cc-cursor { animation: none; }
 }
 
 /* needs-you alerts */

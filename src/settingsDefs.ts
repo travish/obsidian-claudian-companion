@@ -35,6 +35,8 @@ export interface CompanionSettings {
 	quietEnd: string;
 	/** Context window overrides, one `model = tokens` per line (see data/models.ts). */
 	contextWindows: string;
+	/** Vault folder of images to use as avatars on the call (#16); empty: the built-in avatars. */
+	avatarFolder: string;
 	/** Vault folder that "Save as note" writes plans to. */
 	planFolder: string;
 	/** Vault folder that new session recaps go to. */
@@ -68,6 +70,7 @@ export const DEFAULT_SETTINGS: CompanionSettings = {
 	quietStart: "22:00",
 	quietEnd: "07:00",
 	contextWindows: "",
+	avatarFolder: "",
 	planFolder: "Claude plans",
 	recapFolder: "Claude recaps",
 	recapTemplate: "",
@@ -170,6 +173,11 @@ export function settingDefinitions(sendTestNotification: () => void): SettingDef
 				slider("pollMs", t("settings.poll"), undefined, 500, 10000, 500),
 				toggle("statusBar", t("settings.statusBar")),
 				text("leadName", t("settings.leadName"), t("settings.leadName.desc"), t("call.lead")),
+				{
+					name: t("settings.avatarFolder"),
+					desc: t("settings.avatarFolder.desc"),
+					control: { type: "folder", key: "avatarFolder", placeholder: t("settings.avatarFolder.placeholder") },
+				},
 			],
 		},
 		{
