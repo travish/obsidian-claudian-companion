@@ -10,26 +10,13 @@
 ### Features
 
 * **call:** custom avatars from a vault folder ([8731d4e](https://github.com/travish/obsidian-claudian-companion/commit/8731d4e37e87dc265c0ebf5246918f4589caffee)), refs [#16](https://github.com/travish/obsidian-claudian-companion/issues/16)
-* **call:** custom avatars from a vault folder ([#134](https://github.com/travish/obsidian-claudian-companion/issues/134)) ([00a2df2](https://github.com/travish/obsidian-claudian-companion/commit/00a2df2c1d69e041700c8f48b090d5751e752e5e))
-* **call:** custom avatars from a vault folder ([#135](https://github.com/travish/obsidian-claudian-companion/issues/135)) ([ba5928a](https://github.com/travish/obsidian-claudian-companion/commit/ba5928a3e98bb8bc0c340b16452f54f3ca3a17f9))
 * **call:** show agent questions on the shared screen ([6cfadf7](https://github.com/travish/obsidian-claudian-companion/commit/6cfadf7888b6765730ee487ea6e84f05141a9747)), refs [#116](https://github.com/travish/obsidian-claudian-companion/issues/116)
-* **call:** show agent questions on the shared screen ([#118](https://github.com/travish/obsidian-claudian-companion/issues/118)) ([cb7e1b6](https://github.com/travish/obsidian-claudian-companion/commit/cb7e1b6c5be8e4d3b2b31fe6f97769c5c03edf96))
-* **call:** show agent questions on the shared screen ([#119](https://github.com/travish/obsidian-claudian-companion/issues/119)) ([f4eb799](https://github.com/travish/obsidian-claudian-companion/commit/f4eb799f11fb0490e80b10c44ca824ef9cd0282c))
 * **call:** sub-agent nicknames ([cff986e](https://github.com/travish/obsidian-claudian-companion/commit/cff986e1fbf677c0a98f1feb69585567a6b989cb)), refs [#17](https://github.com/travish/obsidian-claudian-companion/issues/17)
-* **call:** sub-agent nicknames ([#136](https://github.com/travish/obsidian-claudian-companion/issues/136)) ([df18352](https://github.com/travish/obsidian-claudian-companion/commit/df18352c9df67259661fe9367487bc55ee9c8e2c))
-* **call:** sub-agent nicknames ([#137](https://github.com/travish/obsidian-claudian-companion/issues/137)) ([3913e12](https://github.com/travish/obsidian-claudian-companion/commit/3913e12ea40ac4679af01fc22cbd83fdf687fa7f))
 * **data:** read multiple Claude config folders ([34228e5](https://github.com/travish/obsidian-claudian-companion/commit/34228e56fe716fd669c814ddb526cb884351549e)), refs [#18](https://github.com/travish/obsidian-claudian-companion/issues/18)
-* **data:** read multiple Claude config folders ([#138](https://github.com/travish/obsidian-claudian-companion/issues/138)) ([61c8ded](https://github.com/travish/obsidian-claudian-companion/commit/61c8dedf0e5c6037eb53dc91f1be7cce2e00abc4))
 * **demo:** add demo mode with a made-up session ([0b41788](https://github.com/travish/obsidian-claudian-companion/commit/0b41788e6c3e2cc06ea6d4660bd4f7858acde560)), refs [#14](https://github.com/travish/obsidian-claudian-companion/issues/14)
-* **demo:** add demo mode with a made-up session  ([#114](https://github.com/travish/obsidian-claudian-companion/issues/114)) ([d6303a7](https://github.com/travish/obsidian-claudian-companion/commit/d6303a769ec7137d4292d175d19373c11f4ffb43))
-* **demo:** add demo mode with a made-up session ([#113](https://github.com/travish/obsidian-claudian-companion/issues/113)) ([1ae61f9](https://github.com/travish/obsidian-claudian-companion/commit/1ae61f9f0371672f85f0e35e7c23820f5ab325dd))
 * **i18n:** show the plugin's screens in Obsidian's language, with Spanish ([72c8c9a](https://github.com/travish/obsidian-claudian-companion/commit/72c8c9aa5598f57fd486c73e51fa4891124f8be5)), refs [#15](https://github.com/travish/obsidian-claudian-companion/issues/15)
-* **i18n:** show the plugin's screens in Obsidian's language, with Spanish ([#124](https://github.com/travish/obsidian-claudian-companion/issues/124)) ([9906eb3](https://github.com/travish/obsidian-claudian-companion/commit/9906eb3358760e651d578fe234f224e122507908))
-* **i18n:** show the plugin's screens in Obsidian's language, with Spanish ([#133](https://github.com/travish/obsidian-claudian-companion/issues/133)) ([2969888](https://github.com/travish/obsidian-claudian-companion/commit/29698881cc34b3b2b70e733fa5173f4ce743e993))
 * **manifest:** require Obsidian 1.8.7, and document file access ([c830716](https://github.com/travish/obsidian-claudian-companion/commit/c830716b5af12392c578b5fc9de83f7cfb1900f5))
 * **settings:** declare settings so Obsidian's settings search finds them ([dd4d1c0](https://github.com/travish/obsidian-claudian-companion/commit/dd4d1c0d62bff9ffa4d8b42bef89c6e969793ec6)), refs [#110](https://github.com/travish/obsidian-claudian-companion/issues/110)
-* **settings:** declare settings so Obsidian's settings search finds them ([#122](https://github.com/travish/obsidian-claudian-companion/issues/122)) ([d7ea378](https://github.com/travish/obsidian-claudian-companion/commit/d7ea3784f90d21025fdd9c31172b89e073d37730))
-* **settings:** declare settings so Obsidian's settings search finds them ([#123](https://github.com/travish/obsidian-claudian-companion/issues/123)) ([67bf908](https://github.com/travish/obsidian-claudian-companion/commit/67bf908611a8af958af1b1e6502b2cf229707bbb))
 
 
 ### Bug Fixes
