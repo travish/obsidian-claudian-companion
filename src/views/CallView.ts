@@ -243,7 +243,7 @@ export class CallView extends ItemView {
 		const { stage, screen, ticker } = this.els;
 		// The stage is drawn anew on every refresh and morphed into place (see morphChildren), so tiles
 		// survive; if a focused ⓘ button's tile was replaced all the same, focus moves to the new one.
-		const active = document.activeElement as HTMLElement | null;
+		const active = activeDocument.activeElement as HTMLElement | null;
 		const focusedInfo = active?.matches(".cc-tile-info") && stage.contains(active) ? active.closest<HTMLElement>(".cc-tile")?.dataset.agentId : undefined;
 		const fresh = createDiv();
 		if (v) this.renderStage(v, now, fresh);
@@ -258,7 +258,7 @@ export class CallView extends ItemView {
 			this.tickerKey = "";
 			return;
 		}
-		if (focusedInfo && !stage.contains(document.activeElement)) this.infoButton(focusedInfo)?.focus();
+		if (focusedInfo && !stage.contains(activeDocument.activeElement)) this.infoButton(focusedInfo)?.focus();
 		if (this.inspectAgent && v.model.agents.has(this.inspectAgent))
 			this.inspector.render(v.model, this.inspectAgent, now, v.state === "working" || v.state === "needs-you");
 		else this.inspector.clear();
@@ -680,7 +680,7 @@ export class CallView extends ItemView {
 	private endReplay() {
 		if (!this.replay) return;
 		this.stopReplayTimer();
-		if (this.replayFrame) cancelAnimationFrame(this.replayFrame);
+		if (this.replayFrame) window.cancelAnimationFrame(this.replayFrame);
 		this.replayFrame = 0;
 		this.replay = undefined;
 		this.hideReplayBar();
@@ -762,7 +762,7 @@ export class CallView extends ItemView {
 	/** Redraw at most once a frame while the scrubber is dragged. */
 	private scheduleReplayRender() {
 		if (this.replayFrame) return;
-		this.replayFrame = requestAnimationFrame(() => {
+		this.replayFrame = window.requestAnimationFrame(() => {
 			this.replayFrame = 0;
 			this.render();
 		});
@@ -921,7 +921,7 @@ export class CallView extends ItemView {
 	private renderPlan(v: SessionView) {
 		const file = this.replay ? undefined : this.plans.get(v.model.id)?.lookup.file;
 		const fromFile = file?.text !== undefined;
-		const text = fromFile ? file!.text! : v.model.plan?.text;
+		const text = fromFile ? file.text! : v.model.plan?.text;
 		if (!text?.trim()) {
 			if (this.planKey !== "none") {
 				this.clearPlan();
@@ -930,14 +930,14 @@ export class CallView extends ItemView {
 			return;
 		}
 		const plan = v.model.plan;
-		const updated = fromFile ? file!.mtimeMs : plan?.t ?? 0;
+		const updated = fromFile ? file.mtimeMs : plan?.t ?? 0;
 		const key = planViewKey(v.model.id, this.planOpen, fromFile ? file : undefined, plan, text);
 		if (key === this.planKey) return;
 		this.planKey = key;
 		const el = this.els.plan;
 		// Rebuilding replaces the buttons: keep keyboard focus on the one that had it.
-		const active = document.activeElement;
-		const refocus = active instanceof HTMLElement && el.contains(active) ? (active.matches(".cc-plan-save") ? ".cc-plan-save" : ".cc-plan-toggle") : undefined;
+		const active = activeDocument.activeElement;
+		const refocus = active && el.contains(active) ? (active.matches(".cc-plan-save") ? ".cc-plan-save" : ".cc-plan-toggle") : undefined;
 		el.empty();
 		el.show();
 		if (this.planComponent) this.removeChild(this.planComponent);
@@ -968,7 +968,7 @@ export class CallView extends ItemView {
 		save.disabled = this.savingPlan;
 		// Everything saved is taken now, with the text: a poll during the save mustn't mix in a newer state.
 		const approved = plan?.approved;
-		save.onclick = () => void this.savePlan(v.model, text, title, updated, approved, fromFile ? file!.path : plan?.path);
+		save.onclick = () => void this.savePlan(v.model, text, title, updated, approved, fromFile ? file.path : plan?.path);
 		if (refocus) el.querySelector<HTMLElement>(refocus)?.focus();
 		if (!this.planOpen) return;
 		const body = el.createDiv({ cls: "cc-plan-body markdown-rendered" });

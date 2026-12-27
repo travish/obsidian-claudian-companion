@@ -146,6 +146,7 @@ function keepLastLines(text: string, n: number): string {
 }
 
 // Colour and cursor codes (CSI sequences) and OSC titles.
+// eslint-disable-next-line no-control-regex -- terminal escape codes start with control characters
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 
 /** Drop terminal colour and cursor codes. */

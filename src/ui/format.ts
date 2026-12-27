@@ -45,7 +45,7 @@ export function hue(id: string): number {
 
 /** One-line summary of a tool call, e.g. "Bash: npm test". */
 export function toolSummary(name: string, input: Record<string, unknown>): string {
-	const pick = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "");
+	const pick = (k: string) => (typeof input[k] === "string" ? input[k] : "");
 	const arg =
 		pick("description") && (name === "Bash" || name === "PowerShell")
 			? pick("description")

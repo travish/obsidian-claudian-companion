@@ -14,7 +14,7 @@ export interface TestSummary {
 
 function lastMatch(re: RegExp, text: string): RegExpExecArray | undefined {
 	let last: RegExpExecArray | undefined;
-	for (const m of text.matchAll(re)) last = m as RegExpExecArray;
+	for (const m of text.matchAll(re)) last = m;
 	return last;
 }
 
