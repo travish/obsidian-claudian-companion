@@ -1,6 +1,6 @@
 import { App, Component, MarkdownRenderer, setIcon } from "obsidian";
 import { agentDetails } from "../data/agentInfo";
-import { SessionModel } from "../data/types";
+import { Agent, SessionModel } from "../data/types";
 import { duration, tokens, toolSummary } from "../ui/format";
 import { contextUsage } from "../data/models";
 import { contextLabel, renderContextGauge } from "./shared";
@@ -11,6 +11,8 @@ export interface InspectorHost {
 	/** Owner for rendered Markdown (child components are cleaned up with it). */
 	component: Component;
 	leadName(): string;
+	/** What a sub-agent is called on the call (its description, type or nickname, #17). */
+	agentName(model: SessionModel, agent: Agent): string;
 	/** Per-model context window overrides from settings. */
 	contextOverrides(): Map<string, number>;
 	/** Show a tool call on the shared screen. */
@@ -59,10 +61,11 @@ export class AgentInspector {
 		if (!d) return this.clear();
 		const a = d.agent;
 		const spawn = a.spawnToolUseId ? model.tools.get(a.spawnToolUseId) : undefined;
+		const shownName = a.isMain ? this.host.leadName() : this.host.agentName(model, a);
 		// Everything displayed except the ticking duration (updated in place below).
 		const key = [
 			model.id, a.id, a.name, a.type, a.model, a.finished, a.outputTokens, a.contextTokens, a.failedTools, d.startedAt,
-			d.running, d.running ? "" : d.durationMs, spawn?.end, hash(d.brief), hash(d.report), this.host.leadName(), [...this.host.contextOverrides()].join(";"),
+			d.running, d.running ? "" : d.durationMs, spawn?.end, hash(d.brief), hash(d.report), shownName, [...this.host.contextOverrides()].join(";"),
 			d.tools.map((t) => `${t.name}:${t.count}`).join(","),
 			// Recent calls that are still in memory, with their status, so evicted or finished calls update.
 			d.recent.map((c) => `${c.id}:${c.end ?? ""}:${c.isError ? 1 : 0}`).join(","),
@@ -80,12 +83,15 @@ export class AgentInspector {
 		el.show();
 
 		const head = el.createDiv({ cls: "cc-inspector-head" });
-		head.createSpan({ cls: "cc-inspector-title", text: a.isMain ? this.host.leadName() : a.name });
-		if (a.type) head.createSpan({ cls: "cc-muted", text: a.type });
+		head.createSpan({ cls: "cc-inspector-title", text: shownName, attr: shownName !== a.name ? { title: a.name } : {} });
+		if (a.type && a.type !== shownName) head.createSpan({ cls: "cc-muted", text: a.type });
 		head.createSpan({ cls: d.running ? "cc-badge cc-state-working" : "cc-badge cc-state-done", text: a.isMain ? t("inspector.lead") : d.running ? t("inspector.working") : t("inspector.finished") });
 		const close = head.createEl("button", { cls: "clickable-icon cc-inspector-close", attr: { "aria-label": t("call.closeInspector") } });
 		setIcon(close, "x");
 		close.onclick = () => this.host.close();
+
+		// A nickname or type hides the task description: show it under the name.
+		if (!a.isMain && shownName !== a.name) el.createDiv({ cls: "cc-muted cc-inspector-desc", text: a.name });
 
 		const stats = el.createDiv({ cls: "cc-inspector-stats" });
 		const stat = (label: string, value: string) => {

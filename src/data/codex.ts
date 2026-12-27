@@ -1316,5 +1316,5 @@ export class CodexThreadReader {
 
 /** How a Codex sub-agent thread is introduced: its role, its task (or nickname), and its parent. */
 export function codexMeta(thread: CodexThread): SubagentMeta {
-	return { agentType: thread.type, description: thread.name || thread.type || "Sub-agent", parentId: thread.parentId };
+	return { agentType: thread.type, description: thread.name || thread.type || "Sub-agent", nickname: thread.nickname, parentId: thread.parentId };
 }

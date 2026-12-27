@@ -472,7 +472,7 @@ export class SessionStore extends Events {
 				continue;
 			}
 			const parentId = head.parentId && head.parentId !== family.top.id ? CODEX_AGENT_PREFIX + head.parentId : MAIN_AGENT;
-			const thread: CodexThread = { agentId, path: file.path, zst: file.zst, cwd: head.cwd, born: head.born, type: head.role, name: head.task || head.nickname, parentId };
+			const thread: CodexThread = { agentId, path: file.path, zst: file.zst, cwd: head.cwd, born: head.born, type: head.role, name: head.task || head.nickname, nickname: head.nickname, parentId };
 			let reader = r.subs.get(agentId);
 			if (!reader) {
 				reader = new CodexThreadReader(file, head, agentId);

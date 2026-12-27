@@ -88,6 +88,9 @@ export class CompanionSettingTab extends PluginSettingTab {
 					});
 				});
 				break;
+			case "dropdown":
+				setting.addDropdown((d) => d.addOptions(c.options).setValue(asText).onChange((v) => save(v)));
+				break;
 			case "text":
 			case "file":
 			case "folder":

@@ -581,6 +581,8 @@ export function isAgentTool(name: string): boolean {
 export interface SubagentMeta {
 	agentType?: string;
 	description?: string;
+	/** A nickname the agent came with (Codex). */
+	nickname?: string;
 	toolUseId?: string;
 	model?: string;
 	finished?: boolean;
@@ -597,6 +599,7 @@ export function registerSubagent(model: SessionModel, agentId: string, meta: Sub
 	if (meta) {
 		agent.type = meta.agentType ?? agent.type;
 		if (meta.description) agent.name = meta.description;
+		if (meta.nickname) agent.nickname = meta.nickname;
 		agent.spawnToolUseId = meta.toolUseId ?? agent.spawnToolUseId;
 		if (meta.model) agent.model = agent.model ?? meta.model;
 		if (meta.finished) agent.finished = true;

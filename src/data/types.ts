@@ -8,6 +8,8 @@ export interface Agent {
 	/** Display name: lead name, or the sub-agent's description/type. */
 	name: string;
 	type?: string;
+	/** A nickname the agent came with (Codex gives sub-agents one), used when nicknames are shown. */
+	nickname?: string;
 	isMain: boolean;
 	/** Agent id of the parent (the agent whose tool call spawned it). */
 	parentId?: string;
@@ -131,6 +133,7 @@ export interface CodexThread {
 	born?: number;
 	type?: string;
 	name?: string;
+	nickname?: string;
 	parentId?: string;
 }
 
