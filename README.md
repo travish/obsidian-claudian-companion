@@ -44,6 +44,13 @@ These come from [demo mode](#demo-mode), so the session is made up. GitHub shows
   <img alt="The sessions board with one session under Needs you: it has a question for you, and one tool call failed." src="docs/images/board-light.png" width="450">
 </picture>
 
+**A question for you**: the live call shows the agent's question and its options, and where to answer. Once you answer, the option you chose is marked.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/question-dark.png">
+  <img alt="The live call while the session needs you: the shared screen shows the question with its two options and says the agent is waiting for your answer in Claudian." src="docs/images/question-light.png">
+</picture>
+
 **An expanded feed line**: click a line in the feed to see the whole message, rendered as Markdown.
 
 <picture>
