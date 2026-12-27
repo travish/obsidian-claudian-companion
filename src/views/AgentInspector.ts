@@ -4,6 +4,7 @@ import { SessionModel } from "../data/types";
 import { duration, tokens, toolSummary } from "../ui/format";
 import { contextUsage } from "../data/models";
 import { contextLabel, renderContextGauge } from "./shared";
+import { t } from "../i18n";
 
 export interface InspectorHost {
 	app: App;
@@ -81,8 +82,8 @@ export class AgentInspector {
 		const head = el.createDiv({ cls: "cc-inspector-head" });
 		head.createSpan({ cls: "cc-inspector-title", text: a.isMain ? this.host.leadName() : a.name });
 		if (a.type) head.createSpan({ cls: "cc-muted", text: a.type });
-		head.createSpan({ cls: d.running ? "cc-badge cc-state-working" : "cc-badge cc-state-done", text: a.isMain ? "Lead" : d.running ? "Working" : "Finished" });
-		const close = head.createEl("button", { cls: "clickable-icon cc-inspector-close", attr: { "aria-label": "Close inspector" } });
+		head.createSpan({ cls: d.running ? "cc-badge cc-state-working" : "cc-badge cc-state-done", text: a.isMain ? t("inspector.lead") : d.running ? t("inspector.working") : t("inspector.finished") });
+		const close = head.createEl("button", { cls: "clickable-icon cc-inspector-close", attr: { "aria-label": t("call.closeInspector") } });
 		setIcon(close, "x");
 		close.onclick = () => this.host.close();
 
@@ -92,40 +93,40 @@ export class AgentInspector {
 			s.createDiv({ cls: "cc-muted", text: label });
 			return s.createDiv({ text: value });
 		};
-		stat("Model", (a.model ?? "unknown").replace(/^claude-/, ""));
-		stat("Started", d.startedAt ? new Date(d.startedAt).toLocaleTimeString() : "—");
-		this.durationEl = stat(d.running ? "Running for" : "Duration", d.durationMs !== undefined ? duration(d.durationMs) : "—");
-		stat("Output tokens", tokens(a.outputTokens));
+		stat(t("inspector.model"), (a.model ?? t("inspector.unknown")).replace(/^claude-/, ""));
+		stat(t("inspector.started"), d.startedAt ? new Date(d.startedAt).toLocaleTimeString() : "—");
+		this.durationEl = stat(d.running ? t("inspector.runningFor") : t("inspector.duration"), d.durationMs !== undefined ? duration(d.durationMs) : "—");
+		stat(t("inspector.outputTokens"), tokens(a.outputTokens));
 		const ctx = contextUsage(a.contextTokens, a.model, this.host.contextOverrides(), a.contextWindow);
-		const ctxEl = stat("Context", ctx ? `${tokens(ctx.tokens)} of ${tokens(ctx.window)}` : "—");
+		const ctxEl = stat(t("inspector.context"), ctx ? t("inspector.contextOf", { used: tokens(ctx.tokens), window: tokens(ctx.window) }) : "—");
 		if (ctx) {
 			ctxEl.setAttr("aria-label", contextLabel(ctx));
 			renderContextGauge(ctxEl.createDiv(), ctx);
 		}
 
-		this.section("brief", d.briefLabel, d.brief, a.isMain ? "No prompt yet." : "No brief recorded.");
-		this.section("report", d.reportLabel, d.report, a.isMain ? "Nothing said yet." : d.running ? "Still working…" : "No report recorded.");
+		this.section("brief", d.briefLabel, d.brief, a.isMain ? t("inspector.noPrompt") : t("inspector.noBrief"));
+		this.section("report", d.reportLabel, d.report, a.isMain ? t("inspector.nothingSaid") : d.running ? t("inspector.stillWorking") : t("inspector.noReport"));
 
 		const toolsEl = el.createDiv({ cls: "cc-inspector-block" });
 		const th = toolsEl.createDiv({ cls: "cc-inspector-label" });
-		th.setText(`Tools used · ${d.totalTools}`);
-		if (d.failedTools) th.createSpan({ cls: "cc-fail", text: ` · ✗ ${d.failedTools} failed` });
+		th.setText(t("inspector.toolsUsed", { n: d.totalTools }));
+		if (d.failedTools) th.createSpan({ cls: "cc-fail", text: t("inspector.toolsFailed", { n: d.failedTools }) });
 		if (d.tools.length) {
 			const chips = toolsEl.createDiv({ cls: "cc-inspector-chips" });
 			for (const t of d.tools) chips.createSpan({ cls: "cc-chip", text: `${t.name} ${t.count}` });
-		} else toolsEl.createDiv({ cls: "cc-muted", text: "No tool calls yet." });
+		} else toolsEl.createDiv({ cls: "cc-muted", text: t("inspector.noTools") });
 
 		if (d.recent.length) {
 			const recentEl = el.createDiv({ cls: "cc-inspector-block" });
-			recentEl.createDiv({ cls: "cc-inspector-label", text: "Recent tool calls" });
+			recentEl.createDiv({ cls: "cc-inspector-label", text: t("inspector.recent") });
 			const list = recentEl.createDiv({ cls: "cc-inspector-recent" });
 			for (const c of d.recent) {
-				const status = c.isError ? "failed" : c.end === undefined ? "running" : "done";
+				const status = c.isError ? t("inspector.statusFailed") : c.end === undefined ? t("inspector.statusRunning") : t("inspector.statusDone");
 				const summary = toolSummary(c.name, c.input);
 				const row = list.createEl("button", {
 					cls: "cc-recent-call" + (c.isError ? " is-error" : c.end === undefined ? " is-running" : ""),
 					// Distinct accessible name per call: what it is, its status, and what clicking does.
-					attr: { "aria-label": `${summary}, ${status}${c.end !== undefined ? `, ${duration(c.end - c.start)}` : ""}. Show on the shared screen` },
+					attr: { "aria-label": c.end !== undefined ? t("inspector.callLabelTimed", { summary, status, time: duration(c.end - c.start) }) : t("inspector.callLabel", { summary, status }) },
 				});
 				row.createSpan({ cls: "cc-recent-icon", text: c.isError ? "✗" : c.end === undefined ? "⏳" : "✓" });
 				row.createSpan({ cls: "cc-recent-text", text: summary });
@@ -140,7 +141,7 @@ export class AgentInspector {
 		det.open = this.openSections.has(id);
 		const summary = det.createEl("summary", { cls: "cc-inspector-label" });
 		summary.setText(label);
-		if (text) summary.createSpan({ cls: "cc-muted", text: ` · ${text.length.toLocaleString()} chars` });
+		if (text) summary.createSpan({ cls: "cc-muted", text: t("inspector.chars", { n: text.length.toLocaleString() }) });
 		det.addEventListener("toggle", () => {
 			if (det.open) this.openSections.add(id);
 			else this.openSections.delete(id);

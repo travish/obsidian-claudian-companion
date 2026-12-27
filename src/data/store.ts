@@ -1,3 +1,4 @@
+import { t as translate } from "../i18n";
 import { Events } from "obsidian";
 import { promises as fsp } from "fs";
 import { join } from "path";
@@ -241,7 +242,7 @@ export class SessionStore extends Events {
 						headScanned: false,
 						claude: { main: new JsonlTail(f.path), subs: new Map(), subMetaChecked: new Map() },
 					};
-					t.model.agents.get(MAIN_AGENT)!.name = this.opts.leadName || "Lead";
+					t.model.agents.get(MAIN_AGENT)!.name = this.opts.leadName || translate("call.lead");
 					this.tracked.set(id, t);
 				}
 				if (await this.readSession(t, t.claude!)) changed = true;
@@ -423,7 +424,7 @@ export class SessionStore extends Events {
 	private newCodexSession(family: CodexFamily, home: string): Tracked {
 		const model = newSession(family.top.id, family.top.path, home, this.opts.limits);
 		model.provider = "codex";
-		model.agents.get(MAIN_AGENT)!.name = this.opts.leadName || "Lead";
+		model.agents.get(MAIN_AGENT)!.name = this.opts.leadName || translate("call.lead");
 		return { model, headScanned: false, codex: { main: new CodexThreadReader(family.top, family.head), subs: new Map(), skipped: new Set() } };
 	}
 

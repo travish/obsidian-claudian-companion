@@ -1,4 +1,5 @@
 import type { TestSummary } from "./testSummary";
+import { t } from "../i18n";
 import type { SubagentMeta } from "./transcript";
 export const MAIN_AGENT = "main";
 
@@ -224,13 +225,10 @@ export type SessionState = "needs-you" | "working" | "waiting" | "idle" | "done"
 
 export const STATE_ORDER: SessionState[] = ["needs-you", "working", "waiting", "idle", "done"];
 
-export const STATE_LABEL: Record<SessionState, string> = {
-	"needs-you": "Needs you",
-	working: "Working",
-	waiting: "Your turn",
-	idle: "Idle",
-	done: "Done",
-};
+/** A state's name, in the current language. */
+export function stateLabel(state: SessionState): string {
+	return t(`state.${state}`);
+}
 
 export interface Indicators {
 	/** A tool has been running for more than a minute. */

@@ -1,5 +1,6 @@
 import { Indicators, LiveStatus, SessionModel, SessionState, ToolCall } from "./types";
 import { isAgentTool } from "./transcript";
+import { t } from "../i18n";
 
 export interface ClassifyOptions {
 	/** Quiet for this long → idle. */
@@ -50,12 +51,12 @@ export function classifyWithReason(
 	const pending = pendingTools(model).filter((c) => !isAgentTool(c.name) || age < opts.doneMs);
 	const needs = (reason: string) => ({ state: "needs-you" as const, reason });
 
-	if (/wait|input|permission|block|attention/.test(liveStatus)) return needs(`Status: ${live?.status}`);
+	if (/wait|input|permission|block|attention/.test(liveStatus)) return needs(t("reason.status", { status: live?.status ?? "" }));
 	if (age < opts.doneMs) {
 		const asking = pending.find((c) => ASKING_TOOLS.has(c.name));
-		if (asking) return needs(asking.name === "ExitPlanMode" ? "Wants you to approve a plan" : "Has a question for you");
+		if (asking) return needs(asking.name === "ExitPlanMode" ? t("reason.plan") : t("reason.question"));
 		const blocked = pending.find((c) => !SLOW_TOOLS.has(c.name) && now - c.start > PERMISSION_HINT_MS);
-		if (blocked) return needs(`Probably waiting for permission to use ${blocked.name}`);
+		if (blocked) return needs(t("reason.permission", { tool: blocked.name }));
 	}
 	if (liveStatus === "busy") return { state: "working" };
 	if (pending.length > 0 && age < opts.doneMs) return { state: "working" };
@@ -70,7 +71,7 @@ export function classifyWithReason(
 	if (age >= opts.doneMs) return { state: "done" };
 	if (age >= opts.idleMs) return { state: "idle" };
 	// Only a question not yet answered: a prompt typed since then answers it.
-	if (turnEnded && model.saidSincePrompt !== false && model.lastSay?.trimEnd().endsWith("?")) return needs("Ended its turn with a question");
+	if (turnEnded && model.saidSincePrompt !== false && model.lastSay?.trimEnd().endsWith("?")) return needs(t("reason.endedWithQuestion"));
 	return { state: "waiting" };
 }
 

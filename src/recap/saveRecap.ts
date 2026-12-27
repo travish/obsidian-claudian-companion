@@ -3,11 +3,12 @@ import type momentFn from "moment";
 import type ClaudianCompanionPlugin from "../main";
 import { occupiedPaths, safeFileName, uniqueNotePath, vaultFolder } from "../data/plan";
 import { ReplayPlayer, ReplayTooLarge, buildTimeline, loadSessionSource } from "../data/replay";
-import { SessionView, STATE_LABEL } from "../data/types";
+import { SessionView, stateLabel } from "../data/types";
 import { sessionTitle } from "../ui/format";
 import { collectRecap, fillTemplate, guard, mergeRecap, recapMarkdown, recapProperties, vaultLinker } from "./buildRecap";
 import { findRecapNote, rememberRecap } from "./findRecap";
 import { appInternals } from "../ui/internals";
+import { t } from "../i18n";
 
 /** Obsidian's moment. It is typed as a namespace import, which TypeScript 7 doesn't let you call. */
 const moment = obsidianMoment as unknown as typeof momentFn;
@@ -33,7 +34,7 @@ function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
 export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: string): Promise<void> {
 	const v = plugin.store.get(sessionId);
 	if (!v) {
-		new Notice("That session isn't on the board any more.");
+		new Notice(t("notice.sessionGone"));
 		return;
 	}
 	if (saving.has(sessionId)) return;
@@ -43,7 +44,7 @@ export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: stri
 		const m = v.model;
 		const timeline = buildTimeline(await loadSessionSource(m));
 		if (!timeline.entries.length) {
-			new Notice("There's nothing to recap in this session yet.");
+			new Notice(t("recap.nothing"));
 			return;
 		}
 		const s = plugin.settings;
@@ -75,12 +76,10 @@ export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: stri
 			rememberRecap(sessionId, created);
 		}
 		await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => Object.assign(fm, props));
-		new Notice(existing ? `Recap updated: ${file.path}` : `Recap saved to ${file.path}`);
+		new Notice(existing ? t("recap.updated", { path: file.path }) : t("recap.saved", { path: file.path }));
 		await app.workspace.getLeaf("tab").openFile(file);
 	} catch (e) {
-		new Notice(
-			e instanceof ReplayTooLarge ? `Couldn't write the recap: ${e.message}.` : `Couldn't write the recap: ${(e as Error).message}`,
-		);
+		new Notice(e instanceof ReplayTooLarge ? t("recap.tooLarge", { error: e.message }) : t("recap.failed", { error: (e as Error).message }));
 	} finally {
 		saving.delete(sessionId);
 	}
@@ -96,7 +95,7 @@ async function createRecapNote(plugin: ClaudianCompanionPlugin, title: string, s
 	const s = plugin.settings;
 	const setting = vaultFolder(s.recapFolder);
 	if (setting === undefined) {
-		new Notice("Couldn't write the recap: the recap folder setting must be a folder inside the vault.");
+		new Notice(t("recap.badFolder"));
 		return undefined;
 	}
 	const folder = setting && normalizePath(setting);
@@ -117,7 +116,7 @@ async function createRecapNote(plugin: ClaudianCompanionPlugin, title: string, s
 
 	const templateSetting = s.recapTemplate.trim();
 	const template = templateSetting ? templateFile(app, templateSetting) : undefined;
-	if (templateSetting && !template) new Notice(`Recap template "${templateSetting}" not found: writing the recap without it.`);
+	if (templateSetting && !template) new Notice(t("recap.noTemplate", { template: templateSetting }));
 	const formats = coreTemplateFormats(app);
 	const values = (name: string) => (key: string, format?: string) => {
 		// The name comes from the session's title: made inert like the rest of the transcript's text.
@@ -164,7 +163,7 @@ export class RecapSessionModal extends FuzzySuggestModal<SessionView> {
 		private first?: string,
 	) {
 		super(plugin.app);
-		this.setPlaceholder("Save a recap of which session?");
+		this.setPlaceholder(t("recap.pick"));
 	}
 
 	getItems(): SessionView[] {
@@ -174,7 +173,7 @@ export class RecapSessionModal extends FuzzySuggestModal<SessionView> {
 	}
 
 	getItemText(v: SessionView): string {
-		return `${sessionTitle(v)} · ${STATE_LABEL[v.state]}`;
+		return `${sessionTitle(v)} · ${stateLabel(v.state)}`;
 	}
 
 	onChooseItem(v: SessionView): void {

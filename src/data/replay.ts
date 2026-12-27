@@ -6,6 +6,7 @@ import { classifyWithReason, ClassifyOptions, currentTool, indicators } from "./
 import { CodexThread, MAIN_AGENT, Provider, SessionModel, SessionView, TextLimits } from "./types";
 import { Rec, rec as asRec, scalar } from "./json";
 import { CodexDataError, CodexTooLarge, CodexTranslator, codexMeta, readZstText } from "./codex";
+import { t } from "../i18n";
 
 /**
  * Session replay (#8). The whole session (its main transcript and every sub-agent transcript) is
@@ -71,7 +72,7 @@ export interface Timeline {
 
 export class ReplayTooLarge extends Error {
 	constructor(public readonly bytes: number) {
-		super(`The session's transcripts are too large to read (${Math.round(bytes / 1024 / 1024)} MB)`);
+		super(t("replay.tooLarge", { mb: Math.round(bytes / 1024 / 1024) }));
 	}
 }
 
@@ -259,13 +260,13 @@ export function buildTimeline(src: ReplaySource, gapCap = GAP_CAP_MS): Timeline 
 			const prompt = userPromptText(rec);
 			if (prompt) {
 				events++;
-				if (isMain) markers.push({ kind: "prompt", at, t: e.t, label: `You: ${firstLine(prompt)}` });
+				if (isMain) markers.push({ kind: "prompt", at, t: e.t, label: t("marker.prompt", { text: firstLine(prompt) }) });
 			}
 			if (Array.isArray(content)) {
 				for (const b of content as Rec[]) {
 					if (b?.type !== "tool_result" || !b.is_error || typeof b.tool_use_id !== "string" || failed.has(b.tool_use_id)) continue;
 					failed.add(b.tool_use_id);
-					markers.push({ kind: "error", at, t: e.t, label: `${toolNames.get(b.tool_use_id) ?? "A tool"} failed` });
+					markers.push({ kind: "error", at, t: e.t, label: t("marker.failed", { tool: toolNames.get(b.tool_use_id) ?? t("marker.aTool") }) });
 				}
 			}
 		} else if (rec.type === "assistant" && Array.isArray(content)) {
@@ -282,7 +283,7 @@ export function buildTimeline(src: ReplaySource, gapCap = GAP_CAP_MS): Timeline 
 				toolNames.set(b.id, name);
 				if (isAgentTool(name)) {
 					const who = typeof input.description === "string" ? input.description : typeof input.subagent_type === "string" ? input.subagent_type : "a sub-agent";
-					markers.push({ kind: "spawn", at, t: e.t, label: `Started ${firstLine(who)}` });
+					markers.push({ kind: "spawn", at, t: e.t, label: t("marker.started", { name: firstLine(who) }) });
 				}
 				// Same rule as the board's loop indicator: the same call 3+ times among the last 30.
 				const key = LOOP_IGNORED.has(name) ? undefined : name + JSON.stringify(input);
@@ -299,7 +300,7 @@ export function buildTimeline(src: ReplaySource, gapCap = GAP_CAP_MS): Timeline 
 		}
 		expire();
 		// Judged once the record is fully counted, so a call that leaves the window in the same step is gone.
-		if (!wasRepeating && repeating > 0) markers.push({ kind: "loop", at, t: e.t, label: `Repeating ${hotName}` });
+		if (!wasRepeating && repeating > 0) markers.push({ kind: "loop", at, t: e.t, label: t("marker.repeating", { tool: hotName }) });
 	}
 	const metas = new Map(src.subs.map((s) => [s.agentId, s.meta] as const));
 	return { entries, markers, duration: at, start, end: entries.length ? entries[entries.length - 1].t : start, metas };
