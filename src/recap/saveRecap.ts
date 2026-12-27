@@ -1,4 +1,5 @@
-import { App, FuzzySuggestModal, Notice, TFile, moment, normalizePath } from "obsidian";
+import { App, FuzzySuggestModal, Notice, TFile, moment as obsidianMoment, normalizePath } from "obsidian";
+import type momentFn from "moment";
 import type ClaudianCompanionPlugin from "../main";
 import { occupiedPaths, safeFileName, uniqueNotePath, vaultFolder } from "../data/plan";
 import { ReplayPlayer, ReplayTooLarge, buildTimeline, loadSessionSource } from "../data/replay";
@@ -6,6 +7,9 @@ import { SessionView, STATE_LABEL } from "../data/types";
 import { sessionTitle } from "../ui/format";
 import { collectRecap, fillTemplate, guard, mergeRecap, recapMarkdown, recapProperties, vaultLinker } from "./buildRecap";
 import { findRecapNote, rememberRecap } from "./findRecap";
+
+/** Obsidian's moment. It is typed as a namespace import, which TypeScript 7 doesn't let you call. */
+const moment = obsidianMoment as unknown as typeof momentFn;
 
 /** Sessions whose recap is being written: a second save of the same one is ignored. */
 const saving = new Set<string>();
