@@ -68,6 +68,7 @@ export default class ClaudianCompanionPlugin extends Plugin {
 		const s = this.settings;
 		return {
 			claudeDir: s.claudeDir,
+			claudeDirsAuto: s.claudeDirsAuto,
 			vaultPath: this.vaultPath,
 			allProjects: s.allProjects,
 			codex: codexEnabled(s),

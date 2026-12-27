@@ -1,12 +1,58 @@
 import { homedir } from "os";
 import { join, basename } from "path";
-import { promises as fsp } from "fs";
+import { Dirent, promises as fsp } from "fs";
 
-/** The Claude config dir: setting, then $CLAUDE_CONFIG_DIR, then ~/.claude. */
-export function resolveClaudeDir(setting: string): string {
-	const s = setting.trim();
-	if (s) return s.startsWith("~") ? join(homedir(), s.slice(1)) : s;
-	return process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+/** A folder from the setting, with `~` expanded to the home folder. */
+function expandHome(p: string, home: string): string {
+	return p.startsWith("~") ? join(home, p.slice(1)) : p;
+}
+
+/**
+ * The Claude config folders the setting names (#18), one per line; empty: $CLAUDE_CONFIG_DIR, else
+ * ~/.claude. Repeats are dropped, comparing paths without case on Windows.
+ */
+export function claudeDirsFromSetting(setting: string, home = homedir(), env = process.env.CLAUDE_CONFIG_DIR): string[] {
+	const named = setting
+		.split(/\r?\n/)
+		.map((l) => l.trim())
+		.filter((l) => l && !l.startsWith("#"))
+		.map((l) => expandHome(l, home));
+	return uniqueDirs(named.length ? named : [env || join(home, ".claude")]);
+}
+
+/** Folders without repeats, keeping the first spelling. */
+export function uniqueDirs(dirs: string[]): string[] {
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const d of dirs) {
+		const key = d.replace(/[\\/]+$/, "").replace(/\\/g, "/");
+		const k = process.platform === "win32" ? key.toLowerCase() : key;
+		if (seen.has(k)) continue;
+		seen.add(k);
+		out.push(d);
+	}
+	return out;
+}
+
+/** Folders in the home folder named like `.claude-work`, which hold a Claude config (a `projects` folder). */
+export async function findExtraClaudeDirs(home = homedir()): Promise<string[]> {
+	let entries: Dirent[];
+	try {
+		entries = await fsp.readdir(home, { withFileTypes: true });
+	} catch {
+		return [];
+	}
+	const out: string[] = [];
+	for (const e of entries) {
+		if (!e.isDirectory() || !/^\.claude-.+/.test(e.name)) continue;
+		const dir = join(home, e.name);
+		try {
+			if ((await fsp.stat(join(dir, "projects"))).isDirectory()) out.push(dir);
+		} catch {
+			// Not a Claude config folder.
+		}
+	}
+	return out.sort();
 }
 
 /** Claude Code names a project folder after its cwd with every non-alphanumeric character replaced by '-'. */
