@@ -1,4 +1,5 @@
 import { ToolRenderer, clipLines, diffBlock, isImagePath, renderImage, renderResult, str } from "./common";
+import { t } from "../../i18n";
 
 export const edit: ToolRenderer = (el, call) => {
 	diffBlock(el, str(call.input.old_string), str(call.input.new_string));
@@ -24,7 +25,7 @@ export const read: ToolRenderer = (el, call, ctx) => {
 	// Leave out the "[image]" placeholder once the image itself is shown, but keep any other text.
 	const text = pictured ? (call.result ?? "").split("\n").filter((l) => l !== "[image]").join("\n").trim() : call.result;
 	if (text) el.createEl("pre", { cls: pictured ? "cc-result" : "cc-code", text: clipLines(text, 60) });
-	else if (call.end === undefined) el.createDiv({ cls: "cc-muted", text: "running…" });
+	else if (call.end === undefined) el.createDiv({ cls: "cc-muted", text: t("screen.running") });
 };
 
 export const todoWrite: ToolRenderer = (el, call) => {

@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import type { SettingDefinitionControl, SettingDefinitionGroup, SettingDefinitionItem, SettingDefinitionRender } from "obsidian";
 import { parseClock } from "./data/needsYou";
 import { DEFAULT_WINDOW, LARGE_WINDOW, parseOverrides } from "./data/models";
@@ -91,6 +92,15 @@ export function settingValue(s: CompanionSettings, key: string): unknown {
  * The value to store for a setting changed in the settings tab, or undefined to keep the stored one:
  * a lead name is cut to its length, times are trimmed, and text limits are whole numbers of 0 or more.
  */
+/**
+ * The lead agent's name on screen. The stored default ("Lead") and an empty name show the name in
+ * the current language, so the default follows Obsidian's language.
+ */
+export function leadName(s: Pick<CompanionSettings, "leadName">): string {
+	const name = s.leadName.trim();
+	return !name || name === DEFAULT_SETTINGS.leadName ? t("call.lead") : name;
+}
+
 export function storedValue(key: string, value: unknown): unknown {
 	if (key === "leadName") return typeof value === "string" ? value.slice(0, LEAD_NAME_MAX) : undefined;
 	if (key === "quietStart" || key === "quietEnd") return typeof value === "string" && parseClock(value) !== undefined ? value.trim() : undefined;
@@ -101,11 +111,11 @@ export function storedValue(key: string, value: unknown): unknown {
 	return value;
 }
 
-const clockError = (v: string) => (parseClock(v) === undefined ? "Use 24-hour time as HH:MM, e.g. 22:00." : undefined);
-const limitError = (v: number) => (Number.isFinite(v) && v >= 0 ? undefined : "Use a whole number, 0 or more.");
+const clockError = (v: string) => (parseClock(v) === undefined ? t("settings.clockError") : undefined);
+const limitError = (v: number) => (Number.isFinite(v) && v >= 0 ? undefined : t("settings.limitError"));
 const overridesError = (v: string) => {
 	const bad = parseOverrides(v).badLines;
-	return bad.length ? `Can't read line ${bad.join(", ")}.` : undefined;
+	return bad.length ? t("settings.overridesError", { lines: bad.join(", ") }) : undefined;
 };
 
 type Control = SettingDefinitionControl<SettingKey>;
@@ -124,7 +134,7 @@ const slider = (key: SettingKey, name: string, desc: string | undefined, min: nu
 });
 const limit = (key: SettingKey, name: string, desc: string): Control => ({
 	name,
-	desc: `${desc} 0 means no limit. Default ${String(DEFAULT_SETTINGS[key])}.`,
+	desc: t("settings.limitSuffix", { desc, default: String(DEFAULT_SETTINGS[key]) }),
 	control: { type: "number", key, min: 0, step: 1, validate: limitError },
 });
 
@@ -134,10 +144,10 @@ const limit = (key: SettingKey, name: string, desc: string): Control => ({
  */
 export function settingDefinitions(sendTestNotification: () => void): SettingDefinitionItem<SettingKey>[] {
 	const testButton: SettingDefinitionRender = {
-		name: "Test notification",
-		desc: "Send a sample alert to check how notifications look on this device.",
+		name: t("settings.test"),
+		desc: t("settings.test.desc"),
 		render: (setting) => {
-			setting.addButton((b) => b.setButtonText("Send test").onClick(sendTestNotification));
+			setting.addButton((b) => b.setButtonText(t("settings.test.button")).onClick(sendTestNotification));
 		},
 	};
 	const groups: Group[] = [
@@ -145,94 +155,92 @@ export function settingDefinitions(sendTestNotification: () => void): SettingDef
 			type: "group",
 			id: "general",
 			items: [
-				toggle("demo", "Demo mode", "Show a made-up session, played in a loop, instead of your sessions. No session folder is read while it's on, and it sends no alerts."),
-				text("claudeDir", "Claude folder", "Where Claude Code keeps its data. Leave empty for $CLAUDE_CONFIG_DIR or ~/.claude.", "~/.claude"),
-				toggle("allProjects", "Show sessions from every project", "Off: only sessions whose working folder is this vault (Claudian chats and CLI sessions started here)."),
+				toggle("demo", t("settings.demo"), t("settings.demo.desc")),
+				text("claudeDir", t("settings.claudeDir"), t("settings.claudeDir.desc"), "~/.claude"),
+				toggle("allProjects", t("settings.allProjects"), t("settings.allProjects.desc")),
 				toggle(
 					"codexSessions",
-					"Show Codex sessions",
-					"Also show sessions of OpenAI's Codex (which Claudian can run too) whose working folder is this vault. On by default when Codex's folder exists.",
+					t("settings.codexSessions"),
+					t("settings.codexSessions.desc"),
 				),
-				text("codexHome", "Codex folder", "Where Codex keeps its data. Leave empty for $CODEX_HOME or ~/.codex.", "~/.codex"),
-				slider("lookbackHours", "Look back (hours)", "Only sessions active within this window are loaded.", 1, 168, 1),
-				toggle("followNewest", "Live call follows the newest session"),
-				slider("idleMinutes", "Idle after (minutes)", "A session with no activity for this long is shown as idle.", 1, 30, 1),
-				slider("pollMs", "Refresh interval (ms)", undefined, 500, 10000, 500),
-				toggle("statusBar", "Status bar counts"),
-				text("leadName", "Lead agent name", "What the main agent is called on the call.", DEFAULT_SETTINGS.leadName),
+				text("codexHome", t("settings.codexHome"), t("settings.codexHome.desc"), "~/.codex"),
+				slider("lookbackHours", t("settings.lookback"), t("settings.lookback.desc"), 1, 168, 1),
+				toggle("followNewest", t("settings.followNewest")),
+				slider("idleMinutes", t("settings.idle"), t("settings.idle.desc"), 1, 30, 1),
+				slider("pollMs", t("settings.poll"), undefined, 500, 10000, 500),
+				toggle("statusBar", t("settings.statusBar")),
+				text("leadName", t("settings.leadName"), t("settings.leadName.desc"), t("call.lead")),
 			],
 		},
 		{
 			type: "group",
-			heading: "Notifications",
+			heading: t("settings.notifications"),
 			items: [
 				toggle(
 					"notifyEnabled",
-					"Notify when a session needs you",
-					"Shows a notice when an agent asks a question, wants a plan approved, is probably waiting for permission, or ends its turn with a question. Click it to open the live call.",
+					t("settings.notify"),
+					t("settings.notify.desc"),
 				),
-				toggle("notifyDesktop", "Desktop notifications", "Also notify through your operating system when Obsidian isn't the focused window."),
-				toggle("quietHoursEnabled", "Quiet hours", "No notifications between the start and end below (24-hour, local time). The status bar and board still update."),
-				text("quietStart", "Quiet hours start", "When quiet hours begin, as HH:MM.", DEFAULT_SETTINGS.quietStart, clockError),
-				text("quietEnd", "Quiet hours end", "When quiet hours end, as HH:MM.", DEFAULT_SETTINGS.quietEnd, clockError),
+				toggle("notifyDesktop", t("settings.desktop"), t("settings.desktop.desc")),
+				toggle("quietHoursEnabled", t("settings.quiet"), t("settings.quiet.desc")),
+				text("quietStart", t("settings.quietStart"), t("settings.quietStart.desc"), DEFAULT_SETTINGS.quietStart, clockError),
+				text("quietEnd", t("settings.quietEnd"), t("settings.quietEnd.desc"), DEFAULT_SETTINGS.quietEnd, clockError),
 				testButton,
 			],
 		},
 		{
 			type: "group",
-			heading: "Context gauge",
+			heading: t("settings.contextGauge"),
 			items: [
 				{
-					name: "Context window overrides",
-					desc:
-						`One model per line as "model = tokens", e.g. "claude-opus-4-5 = 1m". Current models default to ${LARGE_WINDOW / 1_000_000}M tokens, ` +
-						`older and unknown ones to ${DEFAULT_WINDOW / 1_000}k; past that, a 1M window is assumed. Lines starting with # are ignored.`,
+					name: t("settings.overrides"),
+					desc: t("settings.overrides.desc", { large: LARGE_WINDOW / 1_000_000, small: DEFAULT_WINDOW / 1_000 }),
 					control: { type: "textarea", key: "contextWindows", placeholder: "claude-opus-4-5 = 1m", rows: 3, validate: overridesError },
 				},
 			],
 		},
 		{
 			type: "group",
-			heading: "Plans",
+			heading: t("settings.plans"),
 			items: [
 				text(
 					"planFolder",
-					"Plan folder",
-					`Where "Save as note" puts a session's plan, relative to the vault. Empty means the vault's top folder. Default "${DEFAULT_SETTINGS.planFolder}".`,
+					t("settings.planFolder"),
+					t("settings.planFolder.desc", { default: DEFAULT_SETTINGS.planFolder }),
 					DEFAULT_SETTINGS.planFolder,
 				),
 			],
 		},
 		{
 			type: "group",
-			heading: "Recaps",
+			heading: t("settings.recaps"),
 			items: [
 				text(
 					"recapFolder",
-					"Recap folder",
-					`Where "Save recap as note" puts a new recap, relative to the vault. Empty means the vault's top folder. Saving again updates the session's recap note wherever it is. Default "${DEFAULT_SETTINGS.recapFolder}".`,
+					t("settings.recapFolder"),
+					t("settings.recapFolder.desc", { default: DEFAULT_SETTINGS.recapFolder }),
 					DEFAULT_SETTINGS.recapFolder,
 				),
 				text(
 					"recapTemplate",
-					"Recap template",
-					"A note to start new recaps from (optional). {{recap}} marks where the recap goes (else it goes at the end); {{title}}, {{date}}, {{time}} and {{session_id}} are filled in.",
-					"Templates/Session recap",
+					t("settings.recapTemplate"),
+					t("settings.recapTemplate.desc"),
+					t("settings.recapTemplate.placeholder"),
 				),
 			],
 		},
 		{
 			type: "group",
-			heading: "Text limits",
+			heading: t("settings.textLimits"),
 			items: [
-				limit("feedPreviewChars", "Feed preview length", "Characters shown for a collapsed line in the live call feed. Click a line to see the whole message."),
-				limit("feedPreviewLines", "Feed preview lines", "Lines shown for a collapsed line in the live call feed."),
+				limit("feedPreviewChars", t("settings.feedChars"), t("settings.feedChars.desc")),
+				limit("feedPreviewLines", t("settings.feedLines"), t("settings.feedLines.desc")),
 				limit(
 					"storedMessageChars",
-					"Stored message length",
-					"Characters kept per message when reading transcripts; an expanded line shows at most this much. Changing it re-reads sessions.",
+					t("settings.messageChars"),
+					t("settings.messageChars.desc"),
 				),
-				limit("storedResultChars", "Stored tool output length", "Characters kept per tool result (shared screen). Changing it re-reads sessions."),
+				limit("storedResultChars", t("settings.resultChars"), t("settings.resultChars.desc")),
 			],
 		},
 	];

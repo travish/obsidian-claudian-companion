@@ -231,6 +231,10 @@ The plugin uses the recorded path, so it doesn't depend on where Claude Code kee
 
 The plugin only ever opens these files for reading. It reads only what was added since the last read, and the file's end on first sight. If a file is gone or can't be read, the screen says so and nothing else is affected. If a session's Claude Code process has gone and a command's output hasn't changed for 10 minutes, the command is no longer shown as running.
 
+## Languages
+
+The board, the live call, settings, notices and commands follow Obsidian's language (**Settings → General → Language**, then restart Obsidian). Available: English and Spanish. Notes the plugin writes, such as recaps and saved plans, stay in English. To add a language, see [Translations](.github/CONTRIBUTING.md#translations).
+
 ## Development
 
 ```sh

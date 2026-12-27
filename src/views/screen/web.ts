@@ -1,4 +1,5 @@
 import { safeUrl } from "../../data/toolResults";
+import { t } from "../../i18n";
 import { ToolRenderer, clipLines, externalLink, renderResult, str } from "./common";
 import { bytes } from "../../ui/format";
 
@@ -7,7 +8,7 @@ export const webFetch: ToolRenderer = (el, call) => {
 	const head = el.createDiv({ cls: "cc-web-url" });
 	if (url) externalLink(head, url);
 	else head.setText(str(call.input.url));
-	if (call.input.prompt) el.createDiv({ cls: "cc-muted cc-web-prompt", text: `Asked: ${str(call.input.prompt)}` });
+	if (call.input.prompt) el.createDiv({ cls: "cc-muted cc-web-prompt", text: t("screen.asked", { prompt: str(call.input.prompt) }) });
 	const web = call.web;
 	if (web && (web.code !== undefined || web.bytes !== undefined)) {
 		const parts: string[] = [];
@@ -20,7 +21,7 @@ export const webFetch: ToolRenderer = (el, call) => {
 };
 
 export const webSearch: ToolRenderer = (el, call) => {
-	el.createDiv({ cls: "cc-web-query", text: `Search: ${str(call.input.query)}` });
+	el.createDiv({ cls: "cc-web-query", text: t("screen.search", { query: str(call.input.query) }) });
 	const web = call.web;
 	if (!web) return renderResult(el, call);
 	if (web.links?.length) {

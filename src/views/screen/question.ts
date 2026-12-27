@@ -1,4 +1,5 @@
 import { ToolRenderer, clipLines, renderResult, str } from "./common";
+import { t } from "../../i18n";
 import { Rec, list, rec } from "../../data/json";
 
 /** A question an agent asks you (`AskUserQuestion`; Codex's questions are translated to it). */
@@ -75,7 +76,7 @@ export function renderQuestions(el: HTMLElement, call: Parameters<ToolRenderer>[
 		const head = box.createDiv({ cls: "cc-question-head" });
 		if (q.header) head.createSpan({ cls: "cc-question-header", text: q.header });
 		head.createSpan({ cls: "cc-question-text", text: q.question });
-		if (q.multiSelect) box.createDiv({ cls: "cc-muted cc-question-multi", text: "Any number can be chosen." });
+		if (q.multiSelect) box.createDiv({ cls: "cc-muted cc-question-multi", text: t("screen.anyNumber") });
 		const answer = answers.get(i);
 		let matched = false;
 		if (q.options.length) {
@@ -89,10 +90,10 @@ export function renderQuestions(el: HTMLElement, call: Parameters<ToolRenderer>[
 			}
 		}
 		// An answer of your own, not one of the options.
-		if (answer !== undefined && !matched) box.createDiv({ cls: "cc-question-answer", text: `Answer: ${answer}` });
+		if (answer !== undefined && !matched) box.createDiv({ cls: "cc-question-answer", text: t("screen.answer", { answer }) });
 	});
 	if (call.end === undefined) {
-		el.createDiv({ cls: "cc-question-waiting", text: answerIn ? `Waiting for your answer in ${answerIn}.` : "Waiting for your answer." });
+		el.createDiv({ cls: "cc-question-waiting", text: answerIn ? t("screen.waitingIn", { place: answerIn }) : t("screen.waiting") });
 	} else if (!answers.size && call.result) {
 		// Declined, or answered in words the result doesn't pair with the questions (Codex): show it as it is.
 		el.createEl("pre", { cls: "cc-result", text: clipLines(call.result, 40) });
@@ -103,7 +104,7 @@ export function renderQuestions(el: HTMLElement, call: Parameters<ToolRenderer>[
 /** A plan sent for approval: its text, and the answer once given. The Plan section shows it in full. */
 export const exitPlanMode: ToolRenderer = (el, call) => {
 	const plan = str(call.input.plan).trim();
-	el.createDiv({ cls: "cc-muted", text: call.end === undefined ? "Wants you to approve this plan. It is also in the Plan section." : "A plan sent for approval. It is also in the Plan section." });
+	el.createDiv({ cls: "cc-muted", text: call.end === undefined ? t("screen.planWaiting") : t("screen.planSent") });
 	if (plan) el.createEl("pre", { cls: "cc-code", text: clipLines(plan, 40) });
 	if (call.end !== undefined) renderResult(el, call, 20);
 };

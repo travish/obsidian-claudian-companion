@@ -1,6 +1,7 @@
 import { SessionModel, ToolCall, WebInfo, WebLink } from "./types";
 
 import { Rec } from "./json";
+import { t } from "../i18n";
 
 /** Calls per session whose image data is kept; older ones drop it (images are often 0.5 MB each). */
 export const IMAGES_KEPT = 4;
@@ -25,11 +26,11 @@ export function keepImage(model: SessionModel, call: ToolCall, content: unknown)
 	const mediaType = typeof src?.media_type === "string" ? src.media_type : "";
 	call.image = undefined;
 	if (!data || !IMAGE_TYPES.test(mediaType) || data.length % 4 !== 0 || !BASE64.test(data)) {
-		call.imageNote = "The image isn't in a format that can be shown.";
+		call.imageNote = t("image.format");
 		return;
 	}
 	if (data.length > MAX_IMAGE_CHARS) {
-		call.imageNote = "The image is too large to show.";
+		call.imageNote = t("image.tooLarge");
 		return;
 	}
 	call.image = { mediaType, data };
@@ -49,7 +50,7 @@ export function keepImage(model: SessionModel, call: ToolCall, content: unknown)
 		const old = model.tools.get(ids.shift() as string);
 		if (old?.image) {
 			old.image = undefined;
-			old.imageNote = `Only the newest ${IMAGES_KEPT} images are kept in memory.`;
+			old.imageNote = t("image.dropped", { n: IMAGES_KEPT });
 		}
 	}
 }

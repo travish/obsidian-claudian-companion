@@ -1,4 +1,6 @@
-import { FileSystemAdapter, Notice, Plugin, WorkspaceLeaf } from "obsidian";
+import { FileSystemAdapter, Notice, Plugin, WorkspaceLeaf, getLanguage } from "obsidian";
+import { setLanguage, t } from "./i18n";
+import { leadName } from "./settingsDefs";
 import { SessionStore, StoreOptions } from "./data/store";
 import { CompanionSettingTab, CompanionSettings, DEFAULT_SETTINGS, codexEnabled } from "./settings";
 import { StatusBar } from "./ui/StatusBar";
@@ -18,6 +20,8 @@ export default class ClaudianCompanionPlugin extends Plugin {
 	private notifier?: Notifier;
 
 	async onload() {
+		// Obsidian's language, read once: Obsidian restarts when it changes.
+		setLanguage(getLanguage());
 		await this.loadSettings();
 		const adapter = this.app.vault.adapter;
 		this.vaultPath = adapter instanceof FileSystemAdapter ? adapter.getBasePath() : "";
@@ -26,14 +30,14 @@ export default class ClaudianCompanionPlugin extends Plugin {
 		this.registerView(BOARD_VIEW, (leaf) => new BoardView(leaf, this));
 		this.registerView(CALL_VIEW, (leaf) => new CallView(leaf, this));
 
-		this.addRibbonIcon("users", "Claudian Companion: live call", () => void this.openCall());
-		this.addCommand({ id: "open-board", name: "Open sessions board", callback: () => void this.openBoard() });
-		this.addCommand({ id: "open-call", name: "Open live call", callback: () => void this.openCall() });
-		this.addCommand({ id: "replay-session", name: "Replay the session in the live call", callback: () => void this.replayShown() });
-		this.addCommand({ id: "save-recap", name: "Save session recap as note", callback: () => this.pickRecap() });
-		this.addCommand({ id: "refresh", name: "Refresh sessions now", callback: () => void this.store.poll() });
-		this.addCommand({ id: "toggle-demo", name: "Turn demo mode on or off", callback: () => void this.setDemo(!this.settings.demo) });
-		this.addCommand({ id: "test-notification", name: "Send a test notification", callback: () => this.sendTestNotification() });
+		this.addRibbonIcon("users", t("ribbon.liveCall"), () => void this.openCall());
+		this.addCommand({ id: "open-board", name: t("command.openBoard"), callback: () => void this.openBoard() });
+		this.addCommand({ id: "open-call", name: t("command.openCall"), callback: () => void this.openCall() });
+		this.addCommand({ id: "replay-session", name: t("command.replay"), callback: () => void this.replayShown() });
+		this.addCommand({ id: "save-recap", name: t("command.saveRecap"), callback: () => this.pickRecap() });
+		this.addCommand({ id: "refresh", name: t("command.refresh"), callback: () => void this.store.poll() });
+		this.addCommand({ id: "toggle-demo", name: t("command.toggleDemo"), callback: () => void this.setDemo(!this.settings.demo) });
+		this.addCommand({ id: "test-notification", name: t("command.testNotification"), callback: () => this.sendTestNotification() });
 
 		this.statusBar = new StatusBar(this.addStatusBarItem(), this.store, () => void this.openBoard());
 		this.notifier = new Notifier(this);
@@ -71,7 +75,7 @@ export default class ClaudianCompanionPlugin extends Plugin {
 			pollMs: s.pollMs,
 			idleMinutes: s.idleMinutes,
 			lookbackHours: s.lookbackHours,
-			leadName: s.leadName,
+			leadName: leadName(s),
 			limits: { messageChars: s.storedMessageChars, resultChars: s.storedResultChars },
 			demo: s.demo,
 		};
@@ -82,7 +86,7 @@ export default class ClaudianCompanionPlugin extends Plugin {
 		if (this.settings.demo === on) return;
 		this.settings.demo = on;
 		await this.saveSettings();
-		new Notice(on ? "Demo mode is on: the board and the live call show a made-up session." : "Demo mode is off.");
+		new Notice(on ? t("notice.demoOn") : t("notice.demoOff"));
 	}
 
 	async loadSettings() {
@@ -103,11 +107,11 @@ export default class ClaudianCompanionPlugin extends Plugin {
 	sendTestNotification() {
 		const real = this.store.newestActive();
 		const sample: SessionView = real
-			? { ...real, reason: "This is a test notification" }
+			? { ...real, reason: t("test.reason") }
 			: {
-					model: Object.assign(newSession("", "", "", DEFAULT_TEXT_LIMITS), { title: "Example session" }),
+					model: Object.assign(newSession("", "", "", DEFAULT_TEXT_LIMITS), { title: t("test.title") }),
 					state: "needs-you",
-					reason: "This is a test notification",
+					reason: t("test.reason"),
 					indicators: { quiet: false, failures: 0, looping: false },
 				};
 		this.notifier?.alert(sample, true);
@@ -142,7 +146,7 @@ export default class ClaudianCompanionPlugin extends Plugin {
 		if (!(view instanceof CallView)) return;
 		const id = view.shownSessionId();
 		if (id) await view.startReplay(id);
-		else new Notice("There's no session to replay.");
+		else new Notice(t("notice.noReplay"));
 	}
 
 	/** Write a session's recap to a vault note (#9). */
@@ -153,7 +157,7 @@ export default class ClaudianCompanionPlugin extends Plugin {
 	/** Choose a session to recap, the one the call view shows first. */
 	private pickRecap() {
 		if (!this.store.sessions().length) {
-			new Notice("There's no session to recap.");
+			new Notice(t("notice.noRecap"));
 			return;
 		}
 		const view = this.app.workspace.getLeavesOfType(CALL_VIEW).map((l) => l.view).find((v): v is CallView => v instanceof CallView);

@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { Rec } from "./json";
 import { DemoTranscript, MAIN_AGENT, SessionModel, TextLimits } from "./types";
 import { SubagentMeta, applyRecord, linkSubagent, newSession, registerSubagent, setTitle } from "./transcript";
@@ -202,7 +203,7 @@ export class DemoSession {
 		this.start = now;
 		this.next = 0;
 		const m = newSession(DEMO_SESSION_ID, "", "", this.limits);
-		m.agents.get(MAIN_AGENT)!.name = this.leadName || "Lead";
+		m.agents.get(MAIN_AGENT)!.name = this.leadName || t("call.lead");
 		m.demo = { main: [], subs: [] };
 		// Known from the start, as Claudian would show it.
 		setTitle(m, DEMO_TITLE, "ai");
