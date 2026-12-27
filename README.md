@@ -100,6 +100,7 @@ Settings are grouped as in Obsidian's settings tab. In Obsidian 1.13 and later, 
 | Refresh interval (ms) | 2000 | How often session files are checked for changes (500 to 10,000). |
 | Status bar counts | On | Shows session counts in the status bar. |
 | Lead agent name | Lead | What the main agent is called on the call. |
+| Avatar folder | (empty) | A vault folder of images to use as avatars on the live call. See [Avatars](#avatars). |
 
 **Notifications**
 
@@ -134,6 +135,15 @@ Settings are grouped as in Obsidian's settings tab. In Obsidian 1.13 and later, 
 | Feed preview lines | 3 | Lines shown for a collapsed line in the feed. |
 | Stored message length | 2000 | Characters kept per message when transcripts are read. Changing it reads the sessions again. |
 | Stored tool output length | 6000 | Characters kept per tool result, for the shared screen. Changing it reads the sessions again. |
+
+## Avatars
+
+Set **Avatar folder** to a vault folder of images (PNG, JPG, GIF, WebP, SVG, AVIF or BMP; subfolders count too) to use them on the live call instead of the built-in faces:
+
+- `lead.png` is the lead agent's. An image named after the lead name you set works too.
+- An image named after a sub-agent's name or type is that agent's, e.g. `Explore.png`. Case, spaces and punctuation don't matter, so `General purpose.png` matches `general-purpose`.
+- Every other agent gets one of the remaining images and keeps it for as long as the session lasts.
+- An image that can't be shown falls back to the built-in avatar. Adding, renaming or removing images updates the call straight away.
 
 ## Demo mode
 

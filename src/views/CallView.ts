@@ -1,4 +1,4 @@
-import { Component, ItemView, MarkdownRenderer, Notice, TFile, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
+import { Component, ItemView, MarkdownRenderer, Notice, TAbstractFile, TFile, TFolder, Vault, WorkspaceLeaf, normalizePath, setIcon } from "obsidian";
 import { join } from "path";
 import { PlanLookup, newPlanLookup, occupiedPaths, planNote, planTitle, planViewKey, refreshPlanFile, safeFileName, uniqueNotePath, vaultFolder } from "../data/plan";
 import type { SessionModel } from "../data/types";
@@ -19,6 +19,7 @@ import { morphChildren } from "./morph";
 import { vaultRelative } from "../data/paths";
 import { t, tn } from "../i18n";
 import { leadName } from "../settingsDefs";
+import { AVATAR_EXTENSIONS, AvatarImage, AvatarSet } from "../ui/avatars";
 
 const SPEAKING_MS = 8_000;
 const HIDE_FINISHED_MS = 2 * 60_000;
@@ -69,6 +70,10 @@ export class CallView extends ItemView {
 	private screenToolId: string | undefined;
 	private inspector!: AgentInspector;
 	private showFinished = false;
+	/** The avatar folder's images (#16), read again when the folder or a file in it changes. */
+	private avatars?: { folder: string; set: AvatarSet };
+	/** Avatar images that failed to load: drawn as the built-in avatar instead. */
+	private brokenAvatars = new Set<string>();
 	private screenKey = "";
 	private tickerKey = "";
 	/** Output readers for background commands, by task id (see #5). */
@@ -200,7 +205,38 @@ export class CallView extends ItemView {
 		});
 		this.registerEvent(this.plugin.store.on("changed", () => this.render()));
 		this.registerEvent(this.plugin.store.on("poll-failed", () => this.render()));
+		const onVaultChange = (file: TAbstractFile, oldPath?: string) => {
+			const folder = this.avatars?.folder;
+			if (folder === undefined) return;
+			const inside = (path: string) => folder === "" || path === folder || path.startsWith(folder + "/");
+			if (!inside(file.path) && !(oldPath && inside(oldPath))) return;
+			this.avatars = undefined;
+			this.brokenAvatars.clear();
+			this.render();
+		};
+		this.registerEvent(this.app.vault.on("create", (f) => onVaultChange(f)));
+		this.registerEvent(this.app.vault.on("delete", (f) => onVaultChange(f)));
+		this.registerEvent(this.app.vault.on("modify", (f) => onVaultChange(f)));
+		this.registerEvent(this.app.vault.on("rename", (f, old) => onVaultChange(f, old)));
 		this.render();
+	}
+
+	/** The avatar folder's images, or undefined when the setting is empty or not a vault folder. */
+	private avatarSet(): AvatarSet | undefined {
+		const raw = this.plugin.settings.avatarFolder.trim();
+		const folder = raw ? vaultFolder(raw) : undefined;
+		if (folder === undefined) return undefined;
+		const path = folder === "" ? "/" : normalizePath(folder);
+		if (this.avatars?.folder === folder) return this.avatars.set;
+		const root = path === "/" ? this.app.vault.getRoot() : this.app.vault.getFolderByPath(path);
+		const images: AvatarImage[] = [];
+		if (root instanceof TFolder) {
+			Vault.recurseChildren(root, (f) => {
+				if (f instanceof TFile && AVATAR_EXTENSIONS.has(f.extension.toLowerCase())) images.push({ basename: f.basename, src: this.app.vault.getResourcePath(f) });
+			});
+		}
+		this.avatars = { folder, set: new AvatarSet(images) };
+		return this.avatars.set;
 	}
 
 	async onClose() {
@@ -343,8 +379,9 @@ export class CallView extends ItemView {
 			: undefined;
 		const pending = pendingTools(v.model);
 
+		const avatars = this.avatarSet();
 		const walk = (a: Agent, depth: number, parent: HTMLElement) => {
-			this.tile(parent, v, a, depth, a === speaker, pending.find((c) => c.agentId === a.id && !isAgentTool(c.name)), now);
+			this.tile(parent, v, a, depth, a === speaker, pending.find((c) => c.agentId === a.id && !isAgentTool(c.name)), now, avatars);
 			for (const c of children.get(a.id) ?? []) walk(c, depth + 1, parent);
 		};
 		walk(v.model.agents.get(MAIN_AGENT)!, 0, stage);
@@ -352,7 +389,7 @@ export class CallView extends ItemView {
 		if (hidden) stage.createDiv({ cls: "cc-muted cc-hidden-note", text: tn("call.hidden", hidden) });
 	}
 
-	private tile(parent: HTMLElement, v: SessionView, a: Agent, depth: number, speaking: boolean, running: ToolCall | undefined, now: number) {
+	private tile(parent: HTMLElement, v: SessionView, a: Agent, depth: number, speaking: boolean, running: ToolCall | undefined, now: number, avatars?: AvatarSet) {
 		const idle = a.finished || now - a.lastActivity > SPEAKING_MS * 4 || v.state === "done";
 		const tile = parent.createDiv({
 			cls: ["cc-tile", speaking ? "is-speaking" : "", idle ? "is-idle" : "", this.focusAgent === a.id ? "is-focused" : ""].filter(Boolean),
@@ -373,7 +410,23 @@ export class CallView extends ItemView {
 			ev.preventDefault();
 			this.inspect(a.id);
 		};
-		avatar(tile.createDiv({ cls: "cc-avatar" }), a.isMain);
+		const image = avatars?.pick({
+			isMain: a.isMain,
+			key: a.isMain ? v.model.id : a.id,
+			names: a.isMain ? [leadName(this.plugin.settings)] : [a.name, a.type],
+		});
+		const avatarEl = tile.createDiv({ cls: a.isMain ? "cc-avatar is-lead" : "cc-avatar" });
+		if (image && !this.brokenAvatars.has(image.src)) {
+			avatarEl.addClass("has-image");
+			const img = avatarEl.createEl("img", { cls: "cc-avatar-img", attr: { src: image.src, alt: "", draggable: "false" } });
+			img.onerror = () => {
+				// A file that isn't an image after all: the built-in avatar from now on.
+				this.brokenAvatars.add(image.src);
+				avatarEl.empty();
+				avatarEl.removeClass("has-image");
+				avatar(avatarEl, a.isMain);
+			};
+		} else avatar(avatarEl, a.isMain);
 		const body = tile.createDiv({ cls: "cc-tile-body" });
 		const name = body.createDiv({ cls: "cc-tile-name" });
 		name.createSpan({ text: a.isMain ? leadName(this.plugin.settings) : a.name });
