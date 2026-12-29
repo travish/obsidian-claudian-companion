@@ -1,5 +1,6 @@
 import { MessageKey, en } from "./en";
 import { es } from "./es";
+import { zh } from "./zh";
 
 /**
  * The plugin's own screens in Obsidian's language (#15). Notes it writes (recaps, plans) stay English,
@@ -10,7 +11,7 @@ import { es } from "./es";
 export type Messages = Partial<Record<MessageKey, string>> & Record<string, string | undefined>;
 
 /** Languages beyond English, by Obsidian's language code. */
-export const LANGUAGES: Record<string, Messages> = { es };
+export const LANGUAGES: Record<string, Messages> = { es, zh };
 
 let current = "en";
 let messages: Messages = {};
