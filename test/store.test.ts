@@ -139,6 +139,44 @@ describe("SessionStore failed-poll consistency", () => {
 	});
 });
 
+describe("SessionStore when settings change during a poll", () => {
+	it("never publishes only some of the sessions", async () => {
+		vi.stubGlobal("window", globalThis);
+		const dir = mkdtempSync(join(tmpdir(), "cc-rescope-"));
+		try {
+			const proj = join(dir, "projects", "C--vault");
+			mkdirSync(proj, { recursive: true });
+			const line = JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { content: "hi" } }) + "\n";
+			for (const id of ["a", "b"]) writeFileSync(join(proj, `${id}.jsonl`), line);
+			const opts = {
+				claudeDir: dir, vaultPath: "C:\\vault", allProjects: false, pollMs: 60_000, idleMinutes: 3, lookbackHours: 24, leadName: "Lead",
+				limits: { messageChars: 2000, resultChars: 4000 },
+			};
+			const store = new SessionStore(opts);
+			const published: string[] = [];
+			store.on("changed", () => published.push(store.sessions().map((v) => v.model.id).sort().join()));
+			// The text limits change once the first session has been read.
+			const inner = store as unknown as { readSession(...a: unknown[]): Promise<boolean> };
+			const read = inner.readSession.bind(store);
+			let calls = 0;
+			inner.readSession = async (...a) => {
+				const changed = await read(...a);
+				if (++calls === 1) {
+					store.setOptions({ ...opts, limits: { messageChars: 100, resultChars: 100 } });
+					store.stop();
+				}
+				return changed;
+			};
+			await store.poll();
+			for (let i = 0; i < 100 && !published.includes("a,b"); i++) await new Promise((r) => setTimeout(r, 10));
+			expect(published).toEqual(["a,b"]);
+		} finally {
+			vi.unstubAllGlobals();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
 describe("JsonlTail", () => {
 	it("re-reads after a failed open instead of treating the file as unchanged", async () => {
 		const f = join(root, "t.jsonl");

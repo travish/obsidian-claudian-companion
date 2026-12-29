@@ -23,3 +23,11 @@ export function normalizePath(path: string): string {
 export function parseYaml(text: string): unknown {
 	return parse(text);
 }
+
+/** Just enough of a view to construct one without a DOM. */
+export class ItemView {
+	constructor(readonly leaf: unknown) {}
+	async setState() {}
+}
+
+export function setIcon() {}
