@@ -4,7 +4,7 @@ A companion plugin for [Claudian](https://github.com/YishenTu/claudian) that let
 
 ![The live call and the sessions board following a session in demo mode: a sub-agent, an edit, a failing test run, a question for you, and the fix.](docs/images/demo.gif)
 
-Claudian runs Claude Code through the Agent SDK, so every chat is written as a normal Claude Code transcript under `~/.claude/projects/<vault-folder>/`. Claudian Companion reads those transcripts (read-only, nothing leaves your machine, no Claude calls) and shows:
+Claudian runs Claude Code through the Agent SDK, so every chat is written as a normal Claude Code transcript under `~/.claude/projects/<vault-folder>/`. Claudian Companion reads those transcripts (it never writes outside your vault, nothing leaves your machine, no Claude calls) and shows:
 
 - **Sessions board**: every recent session grouped by state: *Needs you*, *Working*, *Your turn*, *Idle*, *Done*. Each card shows the title, the current tool, output tokens (⚡), sub-agents (👥), and indicators: ⏳ tool running over a minute, 💤 quiet mid-turn, ✗ failed tool calls, ♻ repeating the same call.
 - **Live call**: the session as a call. The lead agent and its sub-agents appear as tiles in a tree, and whoever is talking gets the spotlight. A *shared screen* shows the current tool: terminal output for Bash/PowerShell (with a pass/fail line when the output is from a test run), a diff for Edit/Write, file contents for Read, the todo list for TodoWrite, the URL, status and summary for WebFetch, the links and summary for WebSearch, the action and URL for browser tools (Claude in Chrome, Playwright and similar), and images that tools return or read. See [Shared screen](#shared-screen). File paths in the vault are clickable. Below it, a ticker shows what was said.
@@ -64,9 +64,10 @@ These come from [demo mode](#demo-mode), so the session is made up. GitHub shows
 - **Why desktop only:** the sessions are files that Claude Code and Codex write outside the vault, which the plugin reads with Node's file system. Obsidian on mobile has no access to them.
 - **What it reads, outside the vault (read-only):**
   - the Claude folders (`$CLAUDE_CONFIG_DIR` or `~/.claude`, plus any you list or that **Also read ~/.claude-\* folders** finds): transcripts in `projects/`, live session status in `sessions/`, and plans in `plans/`;
-  - the output files of background commands, where a transcript names them;
+  - the names of the folders in your home folder, only when **Also read ~/.claude-\* folders** is on, to find those folders;
+  - the output files of background commands: the path comes from the transcript, and is read only if it is a task's own `tasks/<task id>.output` file on a local drive (see [Background command output](#background-command-output));
   - the Codex folder (`$CODEX_HOME` or `~/.codex`), when Codex sessions are on: threads in `sessions/` and their names in `session_index.jsonl`.
-- **What it writes:** only notes in the vault (saved plans and recaps), through Obsidian's API. Nothing outside the vault.
+- **What it writes:** only notes in the vault (saved plans and recaps), through Obsidian's API. Nothing outside the vault: a [lint rule](eslint.config.mjs) that runs on every pull request allows only calls that read files.
 - **Network:** none. The plugin makes no web requests and calls no AI service.
 - **Privacy:** everything stays on your computer. There is no telemetry or account. What the plugin reads from transcripts is kept in memory only, except the plans and recaps you choose to save as notes. Its settings file in the vault holds only settings.
 - **Window:** clicking a "needs you" notification brings Obsidian's window to the front, through Electron.
@@ -250,6 +251,8 @@ files: ["[[Notes/Inbox]]", /path/outside/the/vault.txt]
 Claude Code doesn't put a background command's output in the transcript. It writes it to a file and records that file in the transcript: in the tool result's `backgroundOutputPath` (with `backgroundTaskId`), when the command starts. The end is recorded as a `<task-notification>` with its status. It appears in a user record when the agent is idle, and in a `queue-operation` record (then an `attachment`) when the agent is busy. A command stopped by the agent shows up as a `TaskStop` call.
 
 The plugin uses the recorded path, so it doesn't depend on where Claude Code keeps these files. On Windows they are in `%TEMP%\claude\<project hash>\<session id>\tasks\<task id>.output`. On macOS and Linux they are in Claude Code's temporary folder; this hasn't been checked on those systems.
+
+A transcript could name any file, so the plugin reads the path only if it ends in `tasks/<task id>.output`, with that command's own task id, and is on a local drive. Network paths and paths containing `..` are refused, and the screen says the output can't be read.
 
 The plugin only ever opens these files for reading. It reads only what was added since the last read, and the file's end on first sight. If a file is gone or can't be read, the screen says so and nothing else is affected. If a session's Claude Code process has gone and a command's output hasn't changed for 10 minutes, the command is no longer shown as running.
 
