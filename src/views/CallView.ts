@@ -141,6 +141,20 @@ export class CallView extends ItemView {
 		this.render();
 	}
 
+	/**
+	 * Sessions were read: clear a pin to one that has left the board (#146), and redraw. Only a
+	 * successful read of real sessions shows that it's gone: not one still under way, one that
+	 * failed ("poll-failed"), or demo mode. A replay sets the pin itself when it ends.
+	 */
+	onSessionsRead() {
+		const store = this.plugin.store;
+		if (this.pinned && !this.replay && !store.loading && !store.demoMode && !store.get(this.pinned)) {
+			this.pinned = undefined;
+			this.resetSelection();
+		}
+		this.render();
+	}
+
 	/** Forget per-session selections when the shown session changes. */
 	private resetSelection() {
 		this.focusAgent = undefined;
@@ -208,7 +222,7 @@ export class CallView extends ItemView {
 			this.tickerScrollTop = t.scrollTop;
 			this.tickerAtBottom = t.scrollHeight - t.scrollTop - t.clientHeight < 40;
 		});
-		this.registerEvent(this.plugin.store.on("changed", () => this.render()));
+		this.registerEvent(this.plugin.store.on("changed", () => this.onSessionsRead()));
 		this.registerEvent(this.plugin.store.on("poll-failed", () => this.render()));
 		const onVaultChange = (file: TAbstractFile, oldPath?: string) => {
 			const folder = this.avatars?.folder;
@@ -281,7 +295,9 @@ export class CallView extends ItemView {
 			return r.view;
 		}
 		const store = this.plugin.store;
-		if (this.pinned) return store.get(this.pinned);
+		// A pin to a session that isn't there counts as none, also before onSessionsRead() clears it.
+		const pinned = this.pinned ? store.get(this.pinned) : undefined;
+		if (pinned) return pinned;
 		return this.plugin.settings.followNewest ? store.newestActive() : store.sessions()[0];
 	}
 
