@@ -143,8 +143,9 @@
 .cc-cursor { animation: cc-blink 1s steps(1) infinite; }
 .cc-diff .cc-add { background: rgba(var(--color-green-rgb), .15); }
 .cc-diff .cc-del { background: rgba(var(--color-red-rgb), .15); }
-.cc-diff { margin-bottom: var(--size-4-2) !important; }
-.cc-result { margin-top: var(--size-4-2) !important; color: var(--text-muted); }
+.cc-screen pre.cc-diff { margin-bottom: var(--size-4-2); }
+.cc-screen pre.cc-result { margin-top: var(--size-4-2); }
+.cc-result { color: var(--text-muted); }
 .cc-screen-body.is-error .cc-result { color: var(--text-error); }
 .cc-todos { list-style: none; padding-left: 0; margin: 0; }
 .cc-question { margin-bottom: var(--size-4-3); }
