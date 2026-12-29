@@ -6,11 +6,7 @@
 ### Bug Fixes
 
 * **call:** clear a pin to a session that has left the board ([2e43dd3](https://github.com/travish/obsidian-claudian-companion/commit/2e43dd3a8b18cd8943ec5daffc4eb2afdc846ca6)), refs [#146](https://github.com/travish/obsidian-claudian-companion/issues/146)
-* **call:** clear a pin to a session that has left the board ([#149](https://github.com/travish/obsidian-claudian-companion/issues/149)) ([7107978](https://github.com/travish/obsidian-claudian-companion/commit/7107978276babed6d36bee5e94faec1192fdf60a))
-* **call:** clear a pin to a session that has left the board ([#152](https://github.com/travish/obsidian-claudian-companion/issues/152)) ([9358526](https://github.com/travish/obsidian-claudian-companion/commit/9358526c1eba7aad7ed803adfc30473d7403b3d6))
 * **data:** keep file access outside the vault read-only and narrow ([90997c7](https://github.com/travish/obsidian-claudian-companion/commit/90997c7f0f52b880ff9a285ca27c64b1b7e569ae)), refs [#142](https://github.com/travish/obsidian-claudian-companion/issues/142)
-* **data:** keep file access outside the vault read-only and narrow ([#155](https://github.com/travish/obsidian-claudian-companion/issues/155)) ([b1a4681](https://github.com/travish/obsidian-claudian-companion/commit/b1a4681c686c5fd94c67c3a3e85a0e409c8f2e6a))
-* **data:** keep file access outside the vault read-only and narrow ([#156](https://github.com/travish/obsidian-claudian-companion/issues/156)) ([f15ca31](https://github.com/travish/obsidian-claudian-companion/commit/f15ca31c3285ee7e28cdce201c49c110a858d214))
 
 ## [0.4.0](https://github.com/travish/obsidian-claudian-companion/compare/0.3.1...0.4.0) (2026-12-27)
 
