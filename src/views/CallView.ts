@@ -4,7 +4,7 @@ import { PlanLookup, newPlanLookup, occupiedPaths, planNote, planTitle, planView
 import type { SessionModel } from "../data/types";
 import type ClaudianCompanionPlugin from "../main";
 import { Agent, BackgroundTask, MAIN_AGENT, stateLabel, SessionEvent, SessionView, ToolCall } from "../data/types";
-import { OutputTail } from "../data/taskOutput";
+import { OutputTail, taskOutputTail } from "../data/taskOutput";
 import { pendingTools } from "../data/state";
 import { isAgentTool, justEndedTaskCall } from "../data/transcript";
 import { duration, hue, relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
@@ -527,7 +527,7 @@ export class CallView extends ItemView {
 
 	private tailFor(task: BackgroundTask): OutputTail {
 		let tail = this.tails.get(task.id);
-		if (!tail) this.tails.set(task.id, (tail = new OutputTail(task.outputPath)));
+		if (!tail) this.tails.set(task.id, (tail = taskOutputTail(task)));
 		return tail;
 	}
 
