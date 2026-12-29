@@ -227,7 +227,7 @@ export class CallView extends ItemView {
 		const onVaultChange = (file: TAbstractFile, oldPath?: string) => {
 			const folder = this.avatars?.folder;
 			if (folder === undefined) return;
-			const inside = (path: string) => folder === "" || path === folder || path.startsWith(folder + "/");
+			const inside = (path: string) => path === folder || path.startsWith(folder + "/");
 			if (!inside(file.path) && !(oldPath && inside(oldPath))) return;
 			this.avatars = undefined;
 			this.brokenAvatars.clear();
@@ -252,14 +252,13 @@ export class CallView extends ItemView {
 		return this.names.names.get(a.id) ?? a.name;
 	}
 
-	/** The avatar folder's images, or undefined when the setting is empty or not a vault folder. */
+	/** The avatar folder's images, or undefined when the setting is empty, the vault's top folder (#143) or not a vault folder. */
 	private avatarSet(): AvatarSet | undefined {
 		const raw = this.plugin.settings.avatarFolder.trim();
 		const folder = raw ? vaultFolder(raw) : undefined;
-		if (folder === undefined) return undefined;
-		const path = folder === "" ? "/" : normalizePath(folder);
+		if (!folder) return undefined;
 		if (this.avatars?.folder === folder) return this.avatars.set;
-		const root = path === "/" ? this.app.vault.getRoot() : this.app.vault.getFolderByPath(path);
+		const root = this.app.vault.getFolderByPath(normalizePath(folder));
 		const images: AvatarImage[] = [];
 		if (root instanceof TFolder) {
 			Vault.recurseChildren(root, (f) => {

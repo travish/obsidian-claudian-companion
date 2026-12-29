@@ -69,7 +69,7 @@ These come from [demo mode](#demo-mode), so the session is made up. GitHub shows
   - the Codex folder (`$CODEX_HOME` or `~/.codex`), when Codex sessions are on: threads in `sessions/` and their names in `session_index.jsonl`.
 - **What it writes:** only notes in the vault (saved plans and recaps), through Obsidian's API. Nothing outside the vault: a [lint rule](eslint.config.mjs) that runs on every pull request allows only calls that read files.
 - **Network:** none. The plugin makes no web requests and calls no AI service.
-- **Privacy:** everything stays on your computer. There is no telemetry or account. What the plugin reads from transcripts is kept in memory only, except the plans and recaps you choose to save as notes. Its settings file in the vault holds only settings.
+- **Privacy:** everything stays on your computer. There is no telemetry or account. What the plugin reads from transcripts is kept in memory only, except the plans and recaps you choose to save as notes. Its settings file in the vault holds the settings and, for each saved recap, the session's id and the note's path.
 - **Window:** clicking a "needs you" notification brings Obsidian's window to the front, through Electron.
 
 ## Commands
@@ -128,7 +128,7 @@ Settings are grouped as in Obsidian's settings tab. In Obsidian 1.13 and later, 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | Plan folder | `Claude plans` | Where *Save as note* puts a session's plan. Empty means the vault's top folder. |
-| Recap folder | `Claude recaps` | Where a new recap goes. Empty means the vault's top folder. Saving again updates the recap note wherever it is. |
+| Recap folder | `Claude recaps` | Where a new recap goes. Empty means the vault's top folder. Saving again updates the recap note, also after you move it in Obsidian. |
 | Recap template | Empty | A note to start new recaps from. See [Recaps](#recaps). |
 
 **Text limits** (0 means no limit)
@@ -151,7 +151,7 @@ Sub-agents are named after their task description, which is long and different e
 
 ## Avatars
 
-Set **Avatar folder** to a vault folder of images (PNG, JPG, GIF, WebP, SVG, AVIF or BMP; subfolders count too) to use them on the live call instead of the built-in faces:
+Set **Avatar folder** to a vault folder of images (PNG, JPG, GIF, WebP, SVG, AVIF or BMP; subfolders count too) to use them on the live call instead of the built-in faces. The vault's top folder can't be used:
 
 - `lead.png` is the lead agent's. An image named after the lead name you set works too.
 - An image named after a sub-agent's name or type is that agent's, e.g. `Explore.png`. Case, spaces and punctuation don't matter, so `General purpose.png` matches `general-purpose`.
@@ -242,7 +242,7 @@ errors: 1
 files: ["[[Notes/Inbox]]", /path/outside/the/vault.txt]
 ```
 
-**Saving again** finds the note by its `session_id`, wherever you moved it, and updates it: the recap sits between `<!-- claudian-companion:recap -->` markers, and only that part and these properties change. Text you add outside the markers, and other properties, are kept. If you delete the markers, the next save adds the recap at the end. Right after Obsidian starts, or after a note was moved or edited outside Obsidian, its index can be out of date: notes it hasn't read and notes in the recap folder are then read directly. A recap note elsewhere that was edited outside Obsidian may be missed until Obsidian has indexed it, and a second note made.
+**Saving again** updates the session's note: the recap sits between `<!-- claudian-companion:recap -->` markers, and only that part and these properties change. Text you add outside the markers, and other properties, are kept. If you delete the markers, the next save adds the recap at the end. The plugin remembers where each recap is and follows it when you move or rename it in Obsidian. If it isn't there, the plugin looks for its `session_id` in the recap folder and its subfolders (in the vault's top folder, only the notes directly in it). It never goes through the rest of the vault. So a recap that was moved out of the recap folder while the plugin wasn't running, or before version 0.4.1, isn't found, and the next save makes a second note. To have it found again, move it back to the recap folder and save.
 
 **Template:** a new recap can start from a note (the *Recap template* setting: a vault path or note name). `{{recap}}` marks where the recap goes, else it goes at the end. `{{title}}`, `{{date}}`, `{{time}}` (with formats, e.g. `{{date:YYYY-MM-DD}}`, defaulting to core Templates' formats) and `{{session_id}}` are filled in. Nothing else in the template is run: other plugins' template commands, such as Templater's, stay as written. The template is used only when the note is created.
 

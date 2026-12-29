@@ -31,3 +31,19 @@ export class ItemView {
 }
 
 export function setIcon() {}
+
+export class TAbstractFile {
+	name = "";
+	parent: TFolder | null = null;
+	constructor(public path = "") {
+		this.name = path.replace(/^.*\//, "");
+	}
+}
+export class TFile extends TAbstractFile {
+	get extension() {
+		return /\.([^.]*)$/.exec(this.name)?.[1] ?? "";
+	}
+}
+export class TFolder extends TAbstractFile {
+	children: TAbstractFile[] = [];
+}
