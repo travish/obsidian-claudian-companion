@@ -27,13 +27,20 @@ jobs:
   # Purpose: Tests and builds the plugin BEFORE anything is published, so a failing test or
   #          build never leaves a release behind. Checks that manifest.json carries the version
   #          being released (Obsidian requires the tag to equal it) and keeps the three files
-  #          Obsidian installs as an artifact for the upload job.
+  #          Obsidian installs as an artifact for the upload job. It also signs a build
+  #          provenance attestation for those files, so anyone can check that a download was
+  #          built here (`gh attestation verify`).
   # --------------------------------------------------------------------------------------------------------------------
   build:
     if: >-
       (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--') && github.event.pull_request.merged == true)
       || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
     runs-on: ubuntu-latest
+    # These replace the workflow's permissions for this job. The last two are for the attestation.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -68,6 +75,15 @@ jobs:
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # The same files as the upload below, so the attestation matches what the release gets.
+      - name: Attest the plugin files
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            main.js
+            manifest.json
+            styles.css
 
       - uses: actions/upload-artifact@v4
         with:
