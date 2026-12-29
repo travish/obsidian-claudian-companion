@@ -6,7 +6,7 @@ import { ReplayPlayer, ReplayTooLarge, buildTimeline, loadSessionSource } from "
 import { SessionView, stateLabel } from "../data/types";
 import { sessionTitle } from "../ui/format";
 import { collectRecap, fillTemplate, guard, mergeRecap, recapMarkdown, recapProperties, vaultLinker } from "./buildRecap";
-import { findRecapNote, rememberRecap } from "./findRecap";
+import { findRecapNote } from "./findRecap";
 import { appInternals } from "../ui/internals";
 import { t } from "../i18n";
 
@@ -64,7 +64,7 @@ export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: stri
 		const block = recapMarkdown(data, links);
 		const props = recapProperties(data, links);
 
-		const existing = await findRecapNote(app, sessionId, vaultFolder(s.recapFolder));
+		const existing = await findRecapNote(app, sessionId, vaultFolder(s.recapFolder), plugin.recapPaths.get(sessionId));
 		let file: TFile;
 		if (existing) {
 			await app.vault.process(existing, (text) => mergeRecap(text, block));
@@ -73,8 +73,8 @@ export async function saveRecap(plugin: ClaudianCompanionPlugin, sessionId: stri
 			const created = await oneAtATime(() => createRecapNote(plugin, title, sessionId, block));
 			if (!created) return;
 			file = created;
-			rememberRecap(sessionId, created);
 		}
+		await plugin.rememberRecap(sessionId, file.path);
 		await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => Object.assign(fm, props));
 		new Notice(existing ? t("recap.updated", { path: file.path }) : t("recap.saved", { path: file.path }));
 		await app.workspace.getLeaf("tab").openFile(file);

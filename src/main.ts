@@ -10,12 +10,15 @@ import { newSession } from "./data/transcript";
 import { BoardView } from "./views/BoardView";
 import { CallView } from "./views/CallView";
 import { BOARD_VIEW, CALL_VIEW } from "./views/shared";
+import { RecapPaths } from "./recap/recapPaths";
 import { RecapSessionModal, saveRecap } from "./recap/saveRecap";
 
 export default class ClaudianCompanionPlugin extends Plugin {
 	settings!: CompanionSettings;
 	store!: SessionStore;
 	vaultPath = "";
+	/** Where each session's recap note is; saved in the same file as the settings. */
+	recapPaths = new RecapPaths();
 	private statusBar?: StatusBar;
 	private notifier?: Notifier;
 
@@ -55,6 +58,16 @@ export default class ClaudianCompanionPlugin extends Plugin {
 				this.notifier?.onPollFailed();
 			}),
 		);
+		this.registerEvent(
+			this.app.vault.on("rename", (file, oldPath) => {
+				if (this.recapPaths.moved(oldPath, file.path)) void this.writeData();
+			}),
+		);
+		this.registerEvent(
+			this.app.vault.on("delete", (file) => {
+				if (this.recapPaths.deleted(file.path)) void this.writeData();
+			}),
+		);
 		this.addSettingTab(new CompanionSettingTab(this.app, this));
 
 		this.app.workspace.onLayoutReady(() => this.store.start());
@@ -91,13 +104,25 @@ export default class ClaudianCompanionPlugin extends Plugin {
 	}
 
 	async loadSettings() {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, (await this.loadData()) as Partial<CompanionSettings> | null);
+		const { recapPaths, ...settings } = ((await this.loadData()) ?? {}) as Partial<CompanionSettings> & { recapPaths?: unknown };
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, settings);
+		this.recapPaths = new RecapPaths(recapPaths);
 	}
 
 	async saveSettings() {
-		await this.saveData(this.settings);
+		await this.writeData();
 		this.store.setOptions(this.storeOptions());
 		this.statusBar?.render(this.settings.statusBar);
+	}
+
+	/** Remember where a session's recap note is, to find it again after it's moved (#143). */
+	async rememberRecap(sessionId: string, path: string) {
+		if (this.recapPaths.set(sessionId, path)) await this.writeData();
+	}
+
+	/** Write the plugin's data file: the settings, and where the recap notes are. */
+	private async writeData() {
+		await this.saveData({ ...this.settings, recapPaths: this.recapPaths.toJSON() });
 	}
 
 	/**
