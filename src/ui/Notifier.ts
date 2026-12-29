@@ -4,7 +4,7 @@ import { NeedsYouTracker, inQuietHours } from "../data/needsYou";
 import { SessionView } from "../data/types";
 import { sessionTitle } from "./format";
 import { t } from "../i18n";
-import { currentWindow } from "./internals";
+import { focusWindow } from "./internals";
 import { PROVIDER_LABEL } from "../views/shared";
 
 const NOTICE_MS = 12_000;
@@ -70,22 +70,6 @@ export class Notifier {
 			}
 		}
 	}
-}
-
-/** Bring the Obsidian window to the front, restoring it if minimized (window.focus() alone doesn't on Windows). */
-function focusWindow() {
-	try {
-		const win = currentWindow();
-		if (win) {
-			if (win.isMinimized()) win.restore();
-			win.show();
-			win.focus();
-			return;
-		}
-	} catch {
-		/* not available */
-	}
-	window.focus();
 }
 
 /** Which agent is asking: Claude, or Codex for a Codex session. */
