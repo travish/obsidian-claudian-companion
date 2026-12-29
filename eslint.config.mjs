@@ -16,6 +16,11 @@ export default defineConfig([
 		},
 	},
 	{
+		// The community review forbids require(); obsidianmd's own config turns this rule off.
+		files: ["**/*.ts"],
+		rules: { "@typescript-eslint/no-require-imports": "error" },
+	},
+	{
 		// Tests mock Node and Obsidian freely; the community review doesn't lint them.
 		files: ["test/**"],
 		rules: {
