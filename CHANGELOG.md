@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.1](https://github.com/travish/obsidian-claudian-companion/compare/0.4.0...0.4.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **call:** clear a pin to a session that has left the board ([2e43dd3](https://github.com/travish/obsidian-claudian-companion/commit/2e43dd3a8b18cd8943ec5daffc4eb2afdc846ca6)), refs [#146](https://github.com/travish/obsidian-claudian-companion/issues/146)
+* **data:** keep file access outside the vault read-only and narrow ([90997c7](https://github.com/travish/obsidian-claudian-companion/commit/90997c7f0f52b880ff9a285ca27c64b1b7e569ae)), refs [#142](https://github.com/travish/obsidian-claudian-companion/issues/142)
+
 ## [0.4.0](https://github.com/travish/obsidian-claudian-companion/compare/0.3.1...0.4.0) (2026-12-27)
 
 

@@ -1,6 +1,6 @@
 {
   "name": "obsidian-claudian-companion",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "A live view of your Claude Code / Claudian sessions: sessions board and a live 'call' with your agents.",
   "main": "main.js",
   "type": "module",
