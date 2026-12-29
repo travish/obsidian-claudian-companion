@@ -103,7 +103,10 @@ export class SessionStore extends Events {
 	private codexBadThreads = new Map<string, string>();
 	private codexIndex = new RolloutIndex();
 	private demo?: DemoSession;
-	/** Bumped when demo mode is turned on or off, so a poll begun before then doesn't end `loading`. */
+	/**
+	 * Bumped when a setting change starts the reading over (demo mode included), so a poll begun before
+	 * then is dropped: it would publish only the sessions it read after the change, or end `loading`.
+	 */
 	private generation = 0;
 	/** Demo mode was turned on or off, and no poll has finished since: nothing is shown yet. */
 	loading = false;
@@ -128,13 +131,13 @@ export class SessionStore extends Events {
 		this.opts = opts;
 		// Re-read transcripts from scratch so new limits apply to old text too.
 		if (rescope) {
+			this.generation++;
 			this.tracked.clear();
 			this.live = new Map();
 			this.demo = undefined;
 		}
 		// Other sessions than those shown: show none until they are read (the first read can take a while).
 		if (demoChanged) {
-			this.generation++;
 			this.loading = true;
 			this.views = [];
 			this.trigger("changed", true);
@@ -207,7 +210,7 @@ export class SessionStore extends Events {
 		if (this.polling) return;
 		this.polling = true;
 		const generation = this.generation;
-		// Begun before demo mode was turned on or off: what it read is for the other mode.
+		// Begun before the reading was started over: what it read is for the old settings, or partial.
 		let stale = false;
 		try {
 			const changed = await this.scan();
@@ -235,7 +238,7 @@ export class SessionStore extends Events {
 		} finally {
 			this.polling = false;
 		}
-		// The poll setOptions started was skipped while this one ran: read for the new mode now.
+		// The poll setOptions started was skipped while this one ran: read with the new settings now.
 		if (stale) void this.poll();
 	}
 

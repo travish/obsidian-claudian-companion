@@ -23,3 +23,27 @@ export function normalizePath(path: string): string {
 export function parseYaml(text: string): unknown {
 	return parse(text);
 }
+
+/** Just enough of a view to construct one without a DOM. */
+export class ItemView {
+	constructor(readonly leaf: unknown) {}
+	async setState() {}
+}
+
+export function setIcon() {}
+
+export class TAbstractFile {
+	name = "";
+	parent: TFolder | null = null;
+	constructor(public path = "") {
+		this.name = path.replace(/^.*\//, "");
+	}
+}
+export class TFile extends TAbstractFile {
+	get extension() {
+		return /\.([^.]*)$/.exec(this.name)?.[1] ?? "";
+	}
+}
+export class TFolder extends TAbstractFile {
+	children: TAbstractFile[] = [];
+}

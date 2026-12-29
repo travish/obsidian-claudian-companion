@@ -4,7 +4,7 @@ import { PlanLookup, newPlanLookup, occupiedPaths, planNote, planTitle, planView
 import type { SessionModel } from "../data/types";
 import type ClaudianCompanionPlugin from "../main";
 import { Agent, BackgroundTask, MAIN_AGENT, stateLabel, SessionEvent, SessionView, ToolCall } from "../data/types";
-import { OutputTail } from "../data/taskOutput";
+import { OutputTail, taskOutputTail } from "../data/taskOutput";
 import { pendingTools } from "../data/state";
 import { isAgentTool, justEndedTaskCall } from "../data/transcript";
 import { duration, hue, relTime, sessionTitle, sumTokens, tokens, toolSummary } from "../ui/format";
@@ -141,6 +141,20 @@ export class CallView extends ItemView {
 		this.render();
 	}
 
+	/**
+	 * Sessions were read: clear a pin to one that has left the board (#146), and redraw. Only a
+	 * successful read of real sessions shows that it's gone: not one still under way, one that
+	 * failed ("poll-failed"), or demo mode. A replay sets the pin itself when it ends.
+	 */
+	onSessionsRead() {
+		const store = this.plugin.store;
+		if (this.pinned && !this.replay && !store.loading && !store.demoMode && !store.get(this.pinned)) {
+			this.pinned = undefined;
+			this.resetSelection();
+		}
+		this.render();
+	}
+
 	/** Forget per-session selections when the shown session changes. */
 	private resetSelection() {
 		this.focusAgent = undefined;
@@ -208,12 +222,12 @@ export class CallView extends ItemView {
 			this.tickerScrollTop = t.scrollTop;
 			this.tickerAtBottom = t.scrollHeight - t.scrollTop - t.clientHeight < 40;
 		});
-		this.registerEvent(this.plugin.store.on("changed", () => this.render()));
+		this.registerEvent(this.plugin.store.on("changed", () => this.onSessionsRead()));
 		this.registerEvent(this.plugin.store.on("poll-failed", () => this.render()));
 		const onVaultChange = (file: TAbstractFile, oldPath?: string) => {
 			const folder = this.avatars?.folder;
 			if (folder === undefined) return;
-			const inside = (path: string) => folder === "" || path === folder || path.startsWith(folder + "/");
+			const inside = (path: string) => path === folder || path.startsWith(folder + "/");
 			if (!inside(file.path) && !(oldPath && inside(oldPath))) return;
 			this.avatars = undefined;
 			this.brokenAvatars.clear();
@@ -238,14 +252,13 @@ export class CallView extends ItemView {
 		return this.names.names.get(a.id) ?? a.name;
 	}
 
-	/** The avatar folder's images, or undefined when the setting is empty or not a vault folder. */
+	/** The avatar folder's images, or undefined when the setting is empty, the vault's top folder (#143) or not a vault folder. */
 	private avatarSet(): AvatarSet | undefined {
 		const raw = this.plugin.settings.avatarFolder.trim();
 		const folder = raw ? vaultFolder(raw) : undefined;
-		if (folder === undefined) return undefined;
-		const path = folder === "" ? "/" : normalizePath(folder);
+		if (!folder) return undefined;
 		if (this.avatars?.folder === folder) return this.avatars.set;
-		const root = path === "/" ? this.app.vault.getRoot() : this.app.vault.getFolderByPath(path);
+		const root = this.app.vault.getFolderByPath(normalizePath(folder));
 		const images: AvatarImage[] = [];
 		if (root instanceof TFolder) {
 			Vault.recurseChildren(root, (f) => {
@@ -281,7 +294,9 @@ export class CallView extends ItemView {
 			return r.view;
 		}
 		const store = this.plugin.store;
-		if (this.pinned) return store.get(this.pinned);
+		// A pin to a session that isn't there counts as none, also before onSessionsRead() clears it.
+		const pinned = this.pinned ? store.get(this.pinned) : undefined;
+		if (pinned) return pinned;
 		return this.plugin.settings.followNewest ? store.newestActive() : store.sessions()[0];
 	}
 
@@ -511,7 +526,7 @@ export class CallView extends ItemView {
 
 	private tailFor(task: BackgroundTask): OutputTail {
 		let tail = this.tails.get(task.id);
-		if (!tail) this.tails.set(task.id, (tail = new OutputTail(task.outputPath)));
+		if (!tail) this.tails.set(task.id, (tail = taskOutputTail(task)));
 		return tail;
 	}
 

@@ -1,3 +1,4 @@
+import { remote } from "electron";
 import type { App } from "obsidian";
 
 /**
@@ -16,29 +17,21 @@ export function appInternals(app: App): AppInternals {
 	return app as unknown as AppInternals;
 }
 
-/** The Electron window calls used to bring Obsidian to the front. */
-export interface ElectronWindow {
-	isMinimized(): boolean;
-	restore(): void;
-	show(): void;
-	focus(): void;
-}
-
-type Remote = { getCurrentWindow?: () => ElectronWindow | null | undefined } | undefined;
-
-/** Electron's current window: Obsidian's bundled `@electron/remote`, falling back to the legacy `electron.remote`. */
-export function currentWindow(): ElectronWindow | undefined {
-	const loaders: (() => Remote)[] = [
-		() => require("@electron/remote") as Remote,
-		() => (require("electron") as { remote?: Remote } | undefined)?.remote,
-	];
-	for (const load of loaders) {
-		try {
-			const win = load()?.getCurrentWindow?.();
-			if (win) return win;
-		} catch {
-			/* not available in this Obsidian version */
+/**
+ * Bring the Obsidian window to the front, restoring it if minimized (window.focus() alone doesn't on
+ * Windows). Obsidian sets `electron.remote` when it starts; without it, window.focus() has to do.
+ */
+export function focusWindow(): void {
+	try {
+		const win = remote?.getCurrentWindow?.();
+		if (win) {
+			if (win.isMinimized()) win.restore();
+			win.show();
+			win.focus();
+			return;
 		}
+	} catch {
+		/* not available */
 	}
-	return undefined;
+	window.focus();
 }

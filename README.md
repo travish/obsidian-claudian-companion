@@ -4,7 +4,7 @@ A companion plugin for [Claudian](https://github.com/YishenTu/claudian) that let
 
 ![The live call and the sessions board following a session in demo mode: a sub-agent, an edit, a failing test run, a question for you, and the fix.](docs/images/demo.gif)
 
-Claudian runs Claude Code through the Agent SDK, so every chat is written as a normal Claude Code transcript under `~/.claude/projects/<vault-folder>/`. Claudian Companion reads those transcripts (read-only, nothing leaves your machine, no Claude calls) and shows:
+Claudian runs Claude Code through the Agent SDK, so every chat is written as a normal Claude Code transcript under `~/.claude/projects/<vault-folder>/`. Claudian Companion reads those transcripts (it never writes outside your vault, nothing leaves your machine, no Claude calls) and shows:
 
 - **Sessions board**: every recent session grouped by state: *Needs you*, *Working*, *Your turn*, *Idle*, *Done*. Each card shows the title, the current tool, output tokens (⚡), sub-agents (👥), and indicators: ⏳ tool running over a minute, 💤 quiet mid-turn, ✗ failed tool calls, ♻ repeating the same call.
 - **Live call**: the session as a call. The lead agent and its sub-agents appear as tiles in a tree, and whoever is talking gets the spotlight. A *shared screen* shows the current tool: terminal output for Bash/PowerShell (with a pass/fail line when the output is from a test run), a diff for Edit/Write, file contents for Read, the todo list for TodoWrite, the URL, status and summary for WebFetch, the links and summary for WebSearch, the action and URL for browser tools (Claude in Chrome, Playwright and similar), and images that tools return or read. See [Shared screen](#shared-screen). File paths in the vault are clickable. Below it, a ticker shows what was said.
@@ -64,11 +64,12 @@ These come from [demo mode](#demo-mode), so the session is made up. GitHub shows
 - **Why desktop only:** the sessions are files that Claude Code and Codex write outside the vault, which the plugin reads with Node's file system. Obsidian on mobile has no access to them.
 - **What it reads, outside the vault (read-only):**
   - the Claude folders (`$CLAUDE_CONFIG_DIR` or `~/.claude`, plus any you list or that **Also read ~/.claude-\* folders** finds): transcripts in `projects/`, live session status in `sessions/`, and plans in `plans/`;
-  - the output files of background commands, where a transcript names them;
+  - the names of the folders in your home folder, only when **Also read ~/.claude-\* folders** is on, to find those folders;
+  - the output files of background commands: the path comes from the transcript, and is read only if it is a task's own `tasks/<task id>.output` file on a local drive (see [Background command output](#background-command-output));
   - the Codex folder (`$CODEX_HOME` or `~/.codex`), when Codex sessions are on: threads in `sessions/` and their names in `session_index.jsonl`.
-- **What it writes:** only notes in the vault (saved plans and recaps), through Obsidian's API. Nothing outside the vault.
+- **What it writes:** only notes in the vault (saved plans and recaps), through Obsidian's API. Nothing outside the vault: a [lint rule](eslint.config.mjs) that runs on every pull request allows only calls that read files.
 - **Network:** none. The plugin makes no web requests and calls no AI service.
-- **Privacy:** everything stays on your computer. There is no telemetry or account. What the plugin reads from transcripts is kept in memory only, except the plans and recaps you choose to save as notes. Its settings file in the vault holds only settings.
+- **Privacy:** everything stays on your computer. There is no telemetry or account. What the plugin reads from transcripts is kept in memory only, except the plans and recaps you choose to save as notes. Its settings file in the vault holds the settings and, for each saved recap, the session's id and the note's path.
 - **Window:** clicking a "needs you" notification brings Obsidian's window to the front, through Electron.
 
 ## Commands
@@ -127,7 +128,7 @@ Settings are grouped as in Obsidian's settings tab. In Obsidian 1.13 and later, 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | Plan folder | `Claude plans` | Where *Save as note* puts a session's plan. Empty means the vault's top folder. |
-| Recap folder | `Claude recaps` | Where a new recap goes. Empty means the vault's top folder. Saving again updates the recap note wherever it is. |
+| Recap folder | `Claude recaps` | Where a new recap goes. Empty means the vault's top folder. Saving again updates the recap note, also after you move it in Obsidian. |
 | Recap template | Empty | A note to start new recaps from. See [Recaps](#recaps). |
 
 **Text limits** (0 means no limit)
@@ -150,7 +151,7 @@ Sub-agents are named after their task description, which is long and different e
 
 ## Avatars
 
-Set **Avatar folder** to a vault folder of images (PNG, JPG, GIF, WebP, SVG, AVIF or BMP; subfolders count too) to use them on the live call instead of the built-in faces:
+Set **Avatar folder** to a vault folder of images (PNG, JPG, GIF, WebP, SVG, AVIF or BMP; subfolders count too) to use them on the live call instead of the built-in faces. The vault's top folder can't be used:
 
 - `lead.png` is the lead agent's. An image named after the lead name you set works too.
 - An image named after a sub-agent's name or type is that agent's, e.g. `Explore.png`. Case, spaces and punctuation don't matter, so `General purpose.png` matches `general-purpose`.
@@ -241,7 +242,7 @@ errors: 1
 files: ["[[Notes/Inbox]]", /path/outside/the/vault.txt]
 ```
 
-**Saving again** finds the note by its `session_id`, wherever you moved it, and updates it: the recap sits between `<!-- claudian-companion:recap -->` markers, and only that part and these properties change. Text you add outside the markers, and other properties, are kept. If you delete the markers, the next save adds the recap at the end. Right after Obsidian starts, or after a note was moved or edited outside Obsidian, its index can be out of date: notes it hasn't read and notes in the recap folder are then read directly. A recap note elsewhere that was edited outside Obsidian may be missed until Obsidian has indexed it, and a second note made.
+**Saving again** updates the session's note: the recap sits between `<!-- claudian-companion:recap -->` markers, and only that part and these properties change. Text you add outside the markers, and other properties, are kept. If you delete the markers, the next save adds the recap at the end. The plugin remembers where each recap is and follows it when you move or rename it in Obsidian. If it isn't there, the plugin looks for its `session_id` in the recap folder and its subfolders (in the vault's top folder, only the notes directly in it). It never goes through the rest of the vault. So a recap that was moved out of the recap folder while the plugin wasn't running, or before version 0.4.1, isn't found, and the next save makes a second note. To have it found again, move it back to the recap folder and save.
 
 **Template:** a new recap can start from a note (the *Recap template* setting: a vault path or note name). `{{recap}}` marks where the recap goes, else it goes at the end. `{{title}}`, `{{date}}`, `{{time}}` (with formats, e.g. `{{date:YYYY-MM-DD}}`, defaulting to core Templates' formats) and `{{session_id}}` are filled in. Nothing else in the template is run: other plugins' template commands, such as Templater's, stay as written. The template is used only when the note is created.
 
@@ -250,6 +251,8 @@ files: ["[[Notes/Inbox]]", /path/outside/the/vault.txt]
 Claude Code doesn't put a background command's output in the transcript. It writes it to a file and records that file in the transcript: in the tool result's `backgroundOutputPath` (with `backgroundTaskId`), when the command starts. The end is recorded as a `<task-notification>` with its status. It appears in a user record when the agent is idle, and in a `queue-operation` record (then an `attachment`) when the agent is busy. A command stopped by the agent shows up as a `TaskStop` call.
 
 The plugin uses the recorded path, so it doesn't depend on where Claude Code keeps these files. On Windows they are in `%TEMP%\claude\<project hash>\<session id>\tasks\<task id>.output`. On macOS and Linux they are in Claude Code's temporary folder; this hasn't been checked on those systems.
+
+A transcript could name any file, so the plugin reads the path only if it ends in `tasks/<task id>.output`, with that command's own task id, and is on a local drive. Network paths and paths containing `..` are refused, and the screen says the output can't be read.
 
 The plugin only ever opens these files for reading. It reads only what was added since the last read, and the file's end on first sight. If a file is gone or can't be read, the screen says so and nothing else is affected. If a session's Claude Code process has gone and a command's output hasn't changed for 10 minutes, the command is no longer shown as running.
 
@@ -281,6 +284,7 @@ Branches flow `develop` → `preview` → `main`. Work branches start from `deve
 - Every push to `preview` runs release-please. It keeps one release PR open into `main`, which bumps the version in `package.json`, `package-lock.json` and `manifest.json` and updates `CHANGELOG.md`. Before version 1.0, `feat` bumps the minor version and `fix` the patch. A `Release-As: x.y.z` commit footer sets the version by hand.
 - Merge commits repeat their PR's title, which release-please would list as a second entry. The build workflow removes changelog lines that point at merge commits, from both `CHANGELOG.md` and the release PR's body.
 - Merging the release PR into `main` first tests and builds the plugin and checks that `manifest.json` carries the release version, so a failure leaves no release behind. Then it tags the release (`0.2.0`, with no `v`, as Obsidian expects) and attaches `main.js`, `manifest.json` and `styles.css` to the GitHub release. Those three files are what Obsidian installs.
+- The build also signs an [attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations/using-artifact-attestations-to-establish-provenance-for-builds) for each of the three files, from 0.4.1 on. To verify a download, run `gh attestation verify main.js -R travish/obsidian-claudian-companion` with the [GitHub CLI](https://cli.github.com), and the same for `manifest.json` and `styles.css`. It passes only if this repository's workflows built that exact file.
 - Publishing stops if another merged release PR is still unpublished, because only the merged one was built and checked.
 - If the upload fails, use "Re-run failed jobs" on that run. To rebuild and re-attach the files to an existing release, run the publish-release workflow by hand with its tag.
 - After a release, a PR syncs `main` back into `develop`, and `preview` is moved forward to `main`.

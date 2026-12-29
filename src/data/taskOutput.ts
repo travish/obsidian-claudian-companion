@@ -1,10 +1,29 @@
 import { promises as fsp } from "fs";
 import { StringDecoder } from "string_decoder";
+import type { BackgroundTask } from "./types";
 
 /** How much of an existing output file to read the first time. */
 export const OUTPUT_TAIL_BYTES = 64 * 1024;
 /** Lines kept (and shown) from the end of the output. */
 export const OUTPUT_LINES = 200;
+
+/**
+ * Whether `path` can be the output file of the task `id`: `<folder>/tasks/<id>.output` on a local
+ * drive. The path comes from a transcript, which could name any file. A network path is refused
+ * too: on Windows, just looking at one contacts its server.
+ */
+export function isTaskOutputPath(path: string, id: string): boolean {
+	const local = /^([A-Za-z]:[\\/]|\/)(?![\\/])/.test(path);
+	const climbs = path.split(/[\\/]/).includes("..");
+	return local && !climbs && /[\\/]tasks[\\/]([\w-]+)\.output$/.exec(path)?.[1] === id;
+}
+
+/** Follows a task's output, or reads nothing and says so if its path isn't one Claude Code would use. */
+export function taskOutputTail(task: Pick<BackgroundTask, "id" | "outputPath">): OutputTail {
+	const tail = new OutputTail(task.outputPath);
+	if (!isTaskOutputPath(task.outputPath, task.id)) tail.refuse("not a background command's output file");
+	return tail;
+}
 
 /**
  * Follows a background command's output file, keeping only its last lines. Read-only: the file
@@ -29,6 +48,7 @@ export class OutputTail {
 	private raw = "";
 	private decoder = new StringDecoder("utf8");
 	private reading?: Promise<boolean>;
+	private refused = false;
 
 	constructor(
 		public readonly path: string,
@@ -36,12 +56,20 @@ export class OutputTail {
 		private readonly firstBytes = OUTPUT_TAIL_BYTES,
 	) {}
 
+	/** Never read the file; `error` says why. */
+	refuse(error: string) {
+		this.refused = true;
+		this.attempted = true;
+		this.error = error;
+	}
+
 	/**
 	 * Read anything new. Resolves to whether `text` changed. Concurrent calls share one read, except
 	 * with `fresh`, which reads again after any read in progress (that one may have taken the file
 	 * size before the last output was written).
 	 */
 	read(fresh = false): Promise<boolean> {
+		if (this.refused) return Promise.resolve(false);
 		if (this.reading && !fresh) return this.reading;
 		const before = this.reading ?? Promise.resolve(false);
 		const p: Promise<boolean> = before.catch(() => false).then(async (earlier) => (await this.readOnce()) || earlier);
